@@ -1,209 +1,249 @@
-# 📡 AI Job Radar — Автоматический AI-пайплайн мониторинга и скоринга вакансий
+# 📡 Universal AI Job Radar v2
 
-Фоновая система автоматизации на Python, которая сама по расписанию собирает свежие вакансии из подключаемых источников (RSS-ленты, REST/JSON API, веб-площадки и публичные Telegram-каналы), очищает их от дублей и нерелевантного шума, оценивает совпадение с профилем кандидата через **Google Gemini**, генерирует персональный черновик сопроводительного письма и доставляет лучшие предложения в **Telegram**, **Excel/CSV** и (опционально) **Google Sheets**.
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Tests: 29 passed](https://img.shields.io/badge/pytest-29%20passed-2ea44f?logo=pytest&logoColor=white)](#разработка-и-тесты)
+[![Code style: ruff](https://img.shields.io/badge/ruff-0%20errors-D7FF64?logo=ruff&logoColor=black)](#разработка-и-тесты)
+[![FastAPI Web CRM](https://img.shields.io/badge/Web%20CRM-FastAPI-009688?logo=fastapi&logoColor=white)](#-web-dashboard-и-интерактивный-telegram-бот)
+[![Docker Ready](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)](#-запуск-через-docker-compose-247)
 
-> Архитектура полностью модульная: список источников, Telegram-каналов, поисковых запросов, стоп-слов и профиль кандидата настраиваются через `config.yaml` без правки основного кода.
+**Универсальная модульная платформа мониторинга, обогащения, AI-скоринга вакансий и Career CRM на Python.**
+
+Собирает вакансии из **11 подключаемых источников** (РФ, Казахстан/СНГ, Global Remote и открытые Telegram-каналы), дозагружает полные тексты карточек (**Full-Text Hydration**), отсеивает шум и нечёткие дубли, оценивает совпадение в **2-фазном батч-режиме** через любой LLM-провайдер (**Google Gemini, OpenRouter, DeepSeek, Groq, OpenAI, локальный Ollama**) с самообучением на твоём фидбеке, и предоставляет **двустороннего Telegram-бота** + **локальный Web Dashboard (Kanban CRM + аналитика рынка)**.
+
+> **Fork & Next-Gen Re-architecture:** этот репозиторий — форк и глубокая переработка проекта [nemnogoyounosti/job-radar](https://github.com/nemnogoyounosti/job-radar) (~90% кодовой базы переписано с сохранением обратной совместимости конфигов и БД из v1). Подробный лог релиза — в [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 🎯 Бизнес-задача → Решение → Результат
+## 🔍 Все отличия форка v2 от оригинала (`nemnogoyounosti/job-radar`)
 
-- **Задача:** Ежедневный ручной мониторинг множества площадок и Telegram-каналов, отсев дублей и неподходящих предложений, а также написание персональных откликов отнимают **1.5–2 часа в день** и снижают скорость реакции на свежие публикации.
-- **Решение:** Модульный AI-пайплайн с параллельным сбором данных, двухуровневой дедупликацией (SQLite), структурированным JSON-скорингом через LLM, анти-спам доставкой в Telegram и облачным запуском 24/7 через GitHub Actions.
-- **Результат:** Вся рутина работает автономно круглосуточно; пользователь получает в Telegram только отобранный топ с оценкой `0–100`, выжимкой плюсов/нюансов, готовым черновиком письма и контактом для быстрой связи. Та же архитектура легко адаптируется под коммерческий мониторинг лидов, тендеров или новостей конкурентов.
+### Сравнительная таблица (v1 → v2)
+
+| Слой | Оригинал (`job-radar` v1) | Этот форк (`Universal AI Job Radar v2`) |
+|---|---|---|
+| **Универсальность и профили** | Один профиль, жёстко зашитый в `SYSTEM_PROMPT` внутри `ai_scorer.py`. Личное резюме хранилось в трекаемом `config.yaml`. | **0% хардкода.** Любое количество независимых профилей (`profiles/*.yaml`), автогенерация профиля из резюме `.pdf`/`.md`/`.txt` через AI, строгая валидация **Pydantic v2** и изоляция личных файлов в `.gitignore`. |
+| **LLM и экономика** | Только Google Gemini (`google-genai`), 1 вакансия = 1 запрос с `time.sleep(4.2)`. Полный профиль шлётся на каждый запрос, письмо генерируется даже для нерелевантных вакансий. | **Мульти-LLM роутер** (`Gemini` + любые `OpenAI-compatible`: OpenRouter, DeepSeek, Groq, Ollama, OpenAI) с авто-fallback при `429`/`401` и динамическим RPM-лимитером. **2-фазный батч-скоринг** (5–8 вакансий за 1 запрос; письмо и ATS-подсказки только для `score >= min_score`) — в **5–8× быстрее и экономичнее**. |
+| **Сбор и полнота данных** | Последовательный сбор (8 площадок), у HH только сниппет, у Geekjob описание не загружалось вообще, у Работа.ру и SuperJob подставлялись заглушки `"См. Работа.ру"`. | Параллельный сбор через единый `HttpClient` (пул сессий, retry/backoff, прокси, per-host rate limiter). **11 плагинных источников** (`@register_source`): добавлены `hh_kz`, `remotive`, `remoteok`. **Full-Text Hydration** (API + `schema.org` JSON-LD) дозагружает полное описание, `key_skills`, компанию и ЗП. |
+| **Фильтрация и дедупликация** | Стоп-слова только по заголовку; точный SHA-256 `(title + company)` ломался на `ООО`/`АО`, скобках `(удалённо)` и заглушках компаний. | Нормализация юрлиц и заголовков + **нечёткая дедупликация (`RapidFuzz`)**; стоп-слова по заголовку и описанию; **динамический чёрный список компаний**; фильтр минимальной ЗП с конвертацией валют (`RUB`/`KZT`/`USD`/`EUR`); фильтр возраста (`max_age_days`). |
+| **БД, очереди и CI/CD** | При ошибке AI вакансия сохранялась с `score=0` и терялась навсегда; карточки сверх лимита TG не доотправлялись; `actions/cache` в CI сгорал через 7 дней без `concurrency`. | **SQLite WAL (схема v3)** с автомиграцией `v1/v2 → v3`. Статус `ai_error` с автоповтором (`--retry-errors`), очереди доставки Telegram и Sheets, тихие часы `quiet_hours`, идемпотентный Sheets, health-мониторинг парсеров (`source_runs`). В GitHub Actions — `concurrency` и персистентная ветка `radar-state`. |
+| **UX и продуктовые фичи** | Односторонняя push-рассылка в Telegram (с риском обрыва HTML на 4090 символах) + локальный Excel/CSV. | **Интерактивный Telegram-бот** (`--bot`) с inline-кнопками (`⭐ / ✅ / 👎 / 🚫 / ✉️ / 🎯`) и **Self-Learning** на фидбеке. **Локальный Web Dashboard** (`--web`, FastAPI): лента, **Kanban CRM**, заметки, follow-up, аналитика зарплат и **Skill-Gaps**, **Interview Prep** и перезапись писем. |
+| **Инженерная база** | 0 тестов, нет линтера, расхождение `README` (`ai.*`) и `config.yaml` (`scoring.*`), нет Docker. | `pyproject.toml`, `ruff` (0 ошибок), **29 автотестов `pytest`**, `Dockerfile` + `docker-compose.yml` + встроенный планировщик (`--scheduler`). |
+
+### 12 исправленных багов оригинала (`B1`–`B12`)
+
+1. **`B1` — Хардкод личности в `ai_scorer.py`:** системный промпт полностью динамически генерируется из `ProfileConfig` (`PromptBuilder`).
+2. **`B2` — Потеря вакансий при сбое LLM:** ошибки API получают `status='ai_error'` + `ai_attempts` и автоматически перепроверяются (вместо вечного `score=0` в БД).
+3. **`B3` — Потеря вакансий сверх `max_telegram_cards` / при сбое Sheets:** доставка работает от очередей в БД (`sent_to_telegram=0`, `exported_to_sheets=0`).
+4. **`B4` — Обрыв HTML-тегов в Telegram (`text[:4090]`) и отсутствие retry на 429:** поблочное усечение выполняется *до* обёртки в HTML-теги; добавлен retry с уважением `retry_after`.
+5. **`B5` — Контакты искались только в Telegram-каналах:** универсальный экстрактор достаёт `@username`, `t.me/...` и `email` с любых площадок.
+6. **`B6` — Слепые парсеры и чужой User-Agent:** нейтральный настраиваемый `User-Agent`, дозагрузка полных карточек (HH API, JSON-LD `JobPosting`, DOM) и пагинация Getmatch.
+7. **`B7` — Слабая дедупликация и отсутствие ЗП/blacklist фильтров:** нормализация юрлиц, `RapidFuzz`, конвертер валют и чёрный список компаний.
+8. **`B8` — Дорогой синхронный скоринг со `sleep(4.2)`:** 2-фазный батч-скоринг (экономия вызовов и токенов в 5–8×).
+9. **`B9` — Последовательный сбор и затирание боевого Excel при `--dry-run`:** параллельный сбор по источникам и отдельные файлы `output/dry_run_vacancies.*`.
+10. **`B10` — Расхождение `README` с `config.yaml` и приватные данные в Git:** Pydantic v2 проверка (`--check-config`) и чистые шаблоны `*.example.yaml`.
+11. **`B11` — Потеря БД через 7 дней и гонки в GitHub Actions:** `concurrency` + служебная orphan-ветка `radar-state` + алерты о деградировавших парсерах.
+12. **`B12` — Потеря встроенных `<a href>` ссылок и старые посты в Telegram-каналах:** извлечение скрытых гиперссылок и фильтрация по `max_age_days`.
 
 ---
 
-## 🏗 Архитектура пайплайна
+## 🏗 Архитектура v2
 
 ```mermaid
 flowchart LR
-    subgraph Sources["1. Подключаемые источники (sources/)"]
-        S1["RSS-ленты вакансий"]
-        S2["Публичные JSON / REST API"]
-        S3["Веб-площадки (SSR / HTML)"]
-        S4["Открытые Telegram-каналы (параллельно, 8 потоков)"]
+    subgraph Cfg["Конфигурация (Pydantic v2)"]
+        C1["config.yaml + .env"]
+        C2["profiles/*.yaml (1..N треков)"]
     end
 
-    subgraph Filter["2. Очистка и дедупликация"]
-        F1["Стоп-слова + маркеры вакансий"]
-        F2["SQLite: ID + кросс-площадочный отпечаток"]
-        F3["Балансировка по источникам (Round-Robin)"]
+    subgraph Collect["1. Параллельный сбор (11 источников)"]
+        S1["HH Family: hh.ru / hh.kz / zarplata"]
+        S2["RU IT & Mass: Habr / Geekjob / Getmatch / Rabota / SuperJob"]
+        S3["Telegram-каналы (t.me/s/ + ссылки)"]
+        S4["Global Remote: Remotive / RemoteOK"]
     end
 
-    subgraph AI["3. AI-анализ (ai_scorer.py)"]
-        A1["Google Gemini API (Strict JSON + Retry)"]
-        A2["Оценка 0–100 + выжимка + плюсы/нюансы + черновик письма"]
+    subgraph Filter["2. Фильтрация + Full-Text Hydration"]
+        F1["Возраст, стоп-слова, blacklist, min_salary (RUB/KZT/USD/EUR)"]
+        F2["Дедупликация v2: ID + нормализованный FP + RapidFuzz"]
+        F3["Full-Text Hydration (API / JSON-LD / DOM)"]
     end
 
-    subgraph Export["4. Выгрузка и доставка (exporters/)"]
-        E1["Telegram: сводка + топ карточек + @контакт"]
-        E2["Excel (.xlsx) + CSV отчёт"]
-        E3["Google Sheets (опционально)"]
+    subgraph LLM["3. Мульти-LLM 2-фазный скоринг + Self-Learning"]
+        L1["LLM Router: Gemini / OpenRouter / DeepSeek / Groq / Ollama"]
+        L2["Фаза 1: Батч-скоринг (5-8 шт.) + few-shot якоря фидбека"]
+        L3["Фаза 2: Только score >= min_score -> cover_letter + ATS gaps"]
     end
 
-    Sources --> F1 --> F2 --> F3 --> A1 --> A2 --> Export
+    subgraph Store["4. Хранилище (SQLite WAL v3)"]
+        D1["vacancies (CRM, очереди, ai_error retry, notes, prep)"]
+        D2["blocked_companies + source_runs + bot_state"]
+    end
+
+    subgraph UX["5. Доставка и интерфейсы"]
+        U1["Telegram-бот (HTML-safe + inline-кнопки + команды)"]
+        U2["Web Dashboard (FastAPI: Лента, Kanban CRM, Аналитика, Резюме)"]
+        U3["Excel (2 листа) / CSV / Google Sheets"]
+    end
+
+    Cfg --> Collect --> F1 --> F2 --> F3 --> L1 --> L2 --> L3 --> D1
+    Collect --> D2
+    D1 --> UX
+    D2 --> UX
 ```
 
 ---
 
-## 🛠 Стек технологий
+## 🚀 Быстрый старт (локально)
 
-- **Язык:** Python 3.12 (совместимо с Python 3.10+)
-- **AI / LLM:** `google-genai` (`gemini-3.5-flash-lite`, строгий JSON-вывод, контроль лимитов и retry при временных сбоях)
-- **Сбор данных:** `requests`, `BeautifulSoup4`, `xml.etree.ElementTree`, `concurrent.futures` (параллельный опрос каналов)
-- **Хранение и дедупликация:** `SQLite` (уникальность по `(source, external_id)` + SHA-256 отпечаток `(название + компания)` для отлова дублей между разными площадками)
-- **Экспорт:** Telegram Bot API (с автоизвлечением `@контакта` для быстрой связи), `openpyxl` (форматированный `.xlsx` с подсветкой оценок и гиперссылками), `csv`, опционально `gspread` + `google-auth` (Google Sheets)
-- **Конфигурация и деплой:** `PyYAML` (`config.yaml`), `python-dotenv` (`.env`), **GitHub Actions** (мониторинг 24/7 + кэширование SQLite + артефакты отчётов)
+Требуется **Python 3.10+**.
 
----
+```bash
+git clone https://github.com/owl-builds/job-radar.git
+cd job-radar
 
-## 🔑 Шаг 1. Подготовка ключей и токенов (5 минут)
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# Linux / macOS:
+source .venv/bin/activate
 
-Для базовой работы (Telegram + локальные Excel/CSV отчёты) нужны всего **3 обязательных значения**. Все они бесплатные.
+pip install -r requirements.txt
+```
 
-### 1. `GEMINI_API_KEY` — ключ от нейросети Google Gemini
-Нужен, чтобы AI оценивал вакансии от 0 до 100 и писал черновики сопроводительных писем.
-1. Перейди в [Google AI Studio](https://aistudio.google.com/apikey) и войди в свой Google-аккаунт.
-2. Нажми **Create API key** и скопируй полученный ключ (начинается на `AIza...`).
-
-### 2. `TELEGRAM_BOT_TOKEN` — токен твоего Telegram-бота
-Это «пароль» от бота, который будет присылать тебе карточки вакансий.
-1. Открой Telegram и найди официального бота `@BotFather`.
-2. Отправь команду `/newbot`.
-3. Придумай отображаемое имя бота (например, `Мой Радар Вакансий`) и уникальный username, обязательно оканчивающийся на `bot` (например, `my_job_radar_bot`).
-4. `@BotFather` пришлёт сообщение с токеном вида `1234567890:AAH...` — скопируй его.
-5. **Важно:** сразу перейди в созданного бота по ссылке от `@BotFather` и нажми кнопку **Start (`/start`)**. Без этого Telegram не разрешит боту писать тебе первым!
-
-### 3. `TELEGRAM_CHAT_ID` — твой личный ID в Telegram
-Это числовой адрес, куда бот будет слать сообщения.
-1. Найди в Telegram бота `@userinfobot` (или `@getmyid_bot`) и нажми `/start`.
-2. В ответе скопируй число из поля **Id** (например, `987654321`).
-
----
-
-## 💻 Шаг 2. Запуск на своём ПК (локально)
-
-Убедись, что на компьютере установлен **Python 3.10+** и **Git**.
-
-1. **Скачай проект и установи зависимости:**
+1. **Создай `.env` и `config.yaml` из шаблонов:**
    ```bash
-   git clone https://github.com/nemnogoyounosti/job-radar.git
-   cd job-radar
-
-   python -m venv .venv
-   # Активация на Windows (PowerShell / CMD):
-   .venv\Scripts\activate
-   # Активация на macOS / Linux:
-   source .venv/bin/activate
-
-   pip install -r requirements.txt
+   cp .env.example .env
+   cp config.example.yaml config.yaml
    ```
-
-2. **Создай файл `.env` с ключами:**
-   Скопируй шаблон `.env.example` и назови копию `.env`:
-   - Windows: `copy .env.example .env`
-   - macOS / Linux: `cp .env.example .env`
-
-   Открой `.env` в любом редакторе и впиши свои значения (без пробелов вокруг знака `=`):
-   ```env
-   GEMINI_API_KEY=AIza...твой_ключ
-   GEMINI_MODEL=gemini-3.5-flash-lite
-   TELEGRAM_BOT_TOKEN=1234567890:AAH...твой_токен
-   TELEGRAM_CHAT_ID=987654321
-   TZ_OFFSET_HOURS=3
-   ```
-   > `TZ_OFFSET_HOURS` — смещение твоего часового пояса от UTC (`3` — Москва, `5` — Екатеринбург, `7` — Новосибирск/Красноярск).
-
-3. **Настрой профиль и поиск под себя (`config.yaml`):**
-   Открой `config.yaml` и отредактируй под своё резюме:
-   - `profile` — кто ты, твой стек, опыт и желаемый формат работы (на это опирается AI при оценке и написании писем);
-   - `search.queries` и `search.tg_keywords` — ключевые слова, по которым ищутся вакансии;
-   - `search.stop_words` — слова-исключения (вакансии с ними отсекаются до отправки в AI);
-   - `sources` — включение/выключение нужных источников и список открытых Telegram-каналов;
-   - `ai.min_score` — минимальный балл (`0–100`), начиная с которого карточка прилетит в Telegram (рекомендуется `55–65`).
-
-4. **Проверь и запусти пайплайн:**
-   ```bash
-   # 1) Быстрая проверка парсеров без траты квоты AI и без отправки в Telegram:
-   python main.py --dry-run --no-ai --limit 10
-
-   # 2) Тестовый прогон с AI-оценкой (вывод только в консоль и локальные файлы):
-   python main.py --dry-run --limit 5
-
-   # 3) Полный боевой запуск (с отправкой в Telegram и сохранением Excel/CSV в папку output/):
-   python main.py
-   ```
-
----
-
-## ☁️ Шаг 3. Бесплатный автозапуск 24/7 через GitHub Actions
-
-Чтобы компьютер не приходилось держать включённым, проект умеет круглосуточно работать на бесплатных серверах GitHub с помощью готового сценария [`.github/workflows/job_radar.yml`](.github/workflows/job_radar.yml).
-
-1. Нажми кнопку **Fork** в правом верхнем углу этого репозитория, чтобы создать его копию в своём аккаунте GitHub (или загрузи код в свой репозиторий).
-2. Отредактируй `config.yaml` под своё резюме и сохрани изменения (commit).
-3. Перейди в своём репозитории в **Settings → Secrets and variables → Actions**.
-4. Нажми **New repository secret** и по очереди добавь 3 обязательных секрета (они хранятся в зашифрованном виде и никому не видны):
-   - `GEMINI_API_KEY`
-   - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_CHAT_ID`
-   - *(опционально)* `GOOGLE_SHEETS_ID` и `GOOGLE_CREDENTIALS_JSON` — только если хочешь дублировать вакансии в Google Таблицы (см. Шаг 4).
-5. Открой вкладку **Actions** → если GitHub спросит разрешение на запуск workflows в форке, нажми зелёную кнопку **I understand my workflows, go ahead and enable them**.
-6. Выбери слева **AI Job Radar Pipeline** → нажми **Run workflow** для первого тестового запуска. Через 1–2 минуты в Telegram придёт дайджест!
-
-Дальше пайплайн будет запускаться сам **24/7** (каждые 20 минут в активные часы и раз в час ночью). База просмотренных вакансий (`vacancies.db`) автоматически сохраняется между запусками через `actions/cache`, поэтому дубли не приходят. Готовые Excel/CSV отчёты можно скачать прямо из результатов запуска в разделе **Artifacts**.
-
----
-
-## 📊 Шаг 4. Подключение Google Sheets (опционально)
-
-> Если тебе достаточно Telegram + Excel/CSV — этот шаг можно полностью пропустить. Если переменные для Google Sheets пустые, модуль автоматически отключается.
-
-Если хочешь, чтобы все оценённые вакансии дополнительно складывались в онлайн-таблицу Google:
-
-1. **Создай сервисный аккаунт Google:**
-   - Перейди в [Google Cloud Console](https://console.cloud.google.com/) и создай новый проект (например, `job-radar`).
-   - В разделе **APIs & Services → Library** найди и включи два API: **Google Sheets API** и **Google Drive API**.
-   - Перейди в **IAM & Admin → Service Accounts** → нажми **Create Service Account**, задай имя и создай аккаунт.
-   - Открой созданный сервисный аккаунт → вкладка **Keys** → **Add Key → Create new key → JSON**. На компьютер скачается `.json` файл.
-2. **Создай таблицу и выдай доступ боту:**
-   - Создай новую Google Таблицу на [sheets.google.com](https://sheets.google.com/).
-   - Скопируй из скачанного JSON-файла поле `client_email` (выглядит примерно так: `bot-name@project.iam.gserviceaccount.com`).
-   - В Google Таблице нажми **Поделиться (Share)**, вставь этот `client_email` и выдай права **Редактор (Editor)**.
-   - Скопируй **ID таблицы** из адресной строки браузера — это набор символов между `/d/` и `/edit`:
-     `https://docs.google.com/spreadsheets/d/`**`ВОТ_ЭТОТ_ID`**`/edit`
-3. **Пропиши настройки:**
-   - **Локально на ПК:** положи скачанный JSON в папку проекта под именем `google_credentials.json` (файл уже добавлен в `.gitignore`, на GitHub он не утекёт), а в `.env` укажи:
+2. **Укажи ключи любого LLM-провайдера в `.env`:**
+   - **Google Gemini:** задай `GEMINI_API_KEY` (бесплатно в Google AI Studio).
+   - **OpenRouter / DeepSeek / Groq / OpenAI / локальный Ollama:**
      ```env
-     GOOGLE_SHEETS_ID=твой_id_таблицы
-     GOOGLE_CREDENTIALS_JSON=google_credentials.json
+     LLM_PROVIDER=openai_compatible
+     LLM_API_KEY=sk-...
+     LLM_BASE_URL=https://openrouter.ai/api/v1   # или http://localhost:11434/v1 для Ollama
+     LLM_MODEL=google/gemini-2.5-flash-lite
      ```
-   - **В GitHub Actions:** добавь в **Settings → Secrets and variables → Actions** два секрета:
-     - `GOOGLE_SHEETS_ID` — ID таблицы;
-     - `GOOGLE_CREDENTIALS_JSON` — **всё текстовое содержимое** скачанного `.json` файла целиком (скрипт сам распознает, передан путь к файлу или JSON-строка).
+   - Опционально укажи резервный провайдер (`LLM_FALLBACK_PROVIDER`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL`, `LLM_FALLBACK_BASE_URL`) — включится автоматически при `429` или сбоях.
+3. **Настрой свой профиль поиска** (два способа):
+   - **Автоматически из резюме (PDF / MD / TXT):**
+     ```bash
+     python main.py --import-resume path/to/resume.pdf --out profiles/my_track.local.yaml
+     ```
+   - **Вручную:** скопируй `profiles/example_universal.yaml` в `profiles/my_track.local.yaml` и пропиши его путь в `profile_files:` внутри `config.yaml` (файлы `config.yaml` и `profiles/*.local.yaml` в `.gitignore`).
+4. **Проверь конфиг и запусти:**
+   ```bash
+   python main.py --check-config                         # Валидация config.yaml (v2 или legacy v1)
+   python main.py --dry-run --no-ai --limit 10 --verbose # Проверка парсеров без траты LLM
+   python main.py --dry-run --limit 6                    # Тест с 2-фазным AI-скорингом
+   python main.py                                        # Боевой запуск
+   ```
+
+> **Переезд с оригинала (`nemnogoyounosti/job-radar`):** просто подложи старый `config.yaml` и/или `vacancies.db` — при старте они автоматически мигрируют в формат v2/v3 без потери истории!
 
 ---
 
-## 🛟 Частые вопросы (Troubleshooting)
+## 🖥 Web Dashboard и интерактивный Telegram-бот
 
-- **Ошибка Telegram `400 Bad Request: chat not found`:** ты забыл открыть своего нового бота в Telegram и нажать в нём кнопку **Start (`/start`)**, либо в `TELEGRAM_CHAT_ID` указан неверный ID.
-- **Собрано много вакансий, но в Telegram пришло 0 карточек:** проверь `profile`, `search.stop_words` и `ai.min_score` в `config.yaml`. Если порог слишком высокий, попробуй снизить `min_score` до `55`.
-- **Ошибка `429 RESOURCE_EXHAUSTED` от Gemini:** сработал минутный лимит бесплатного тарифа Google AI Studio. В пайплайн уже встроены паузы между запросами и автоматический повтор; при желании уменьши `ai.max_ai_per_run` в `config.yaml`.
+### Локальный Web Dashboard (`FastAPI`)
+```bash
+python main.py --web --port 8080
+# Открой в браузере: http://127.0.0.1:8080
+```
+Внутри (тёмная тема, без Node.js сборки):
+- **Лента вакансий** с фильтрами (профиль, поиск, этап, источник, мин. скор), красными флагами `🚩`, ATS-подсказками, перезаписью письма (в т.ч. на EN) и генератором шпаргалки **Interview Prep**.
+- **Kanban CRM** (`Новые → ⭐ Избранные → ✅ Откликнулся → 🎙 Собеседование → 🏆 Оффер → ❌ Отказ`) с личными заметками и датой `follow-up`.
+- **Аналитика рынка:** KPI, распределение зарплат, здоровье и конверсия источников, **Топ Skill-Gaps** (каких навыков чаще всего не хватает).
+- **Импорт резюме:** загрузка `.pdf`/`.md`/`.txt` прямо из браузера с сохранением YAML-профиля.
+- **Чёрный список компаний** и кнопка **▶ Запустить сбор** прямо из интерфейса.
+
+### Интерактивный Telegram-бот (`long-polling`)
+```bash
+python main.py --bot
+```
+- Под каждой карточкой прикрепляются кнопки: `⭐ Сохранить`, `✅ Отклик`, `👎 Скрыть`, `🚫 Компания`, `✉️ Переписать`, `🎯 Собес`.
+- Нажатия `⭐`/`✅`/`👎` автоматически обучают AI-скорер (**Self-Learning Feedback Loop**).
+- Команды управления: `/start`, `/top [N]`, `/saved`, `/applied`, `/stats`, `/blacklist`, `/unblock <name>`, `/pause`, `/resume`, `/run`.
+
+---
+
+## 🐳 Запуск через Docker Compose (24/7)
+
+Поднимает все три сервиса одновременно (`web` на порту `8080`, интерактивный `bot` и автономный `scheduler` каждые 30 минут) поверх общей персистентной SQLite-БД:
+
+```bash
+cp .env.example .env
+cp config.example.yaml config.yaml
+docker compose up -d --build
+```
+
+---
+
+## ☁️ Бесплатный автозапуск 24/7 через GitHub Actions
+
+Workflow [`.github/workflows/job_radar.yml`](.github/workflows/job_radar.yml) защищён `concurrency` и хранит `vacancies.db` в служебной orphan-ветке `radar-state` (не сгорает через 7 дней):
+1. Добавь секреты в **Settings → Secrets and variables → Actions**: `GEMINI_API_KEY` (или `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` + опционально `LLM_FALLBACK_*`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (и опционально `HH_ACCESS_TOKEN`, `GOOGLE_SHEETS_ID`, `GOOGLE_CREDENTIALS_JSON`, `TZ_OFFSET_HOURS`).
+2. В **Settings → Actions → General → Workflow permissions** включи **Read and write permissions** (для сохранения `radar-state`).
+3. Запусти **Universal AI Job Radar v2** во вкладке **Actions**.
+
+---
+
+## ⌨️ Справочник CLI
+
+| Команда | Назначение |
+|---|---|
+| `python main.py` | Боевой запуск всех активных профилей |
+| `python main.py --profile <id>` | Запуск только одного профиля |
+| `python main.py --config <path>` | Использовать указанный YAML-файл конфигурации |
+| `python main.py --dry-run --limit 6` | Пробный прогон без записи в БД, Telegram и Sheets (отчёт в `output/dry_run_*`) |
+| `python main.py --no-ai` | Отключить вызовы LLM (проверить сбор, hydration и фильтры) |
+| `python main.py --retry-errors` | Переанализировать только вакансии со `status='ai_error'` |
+| `python main.py --bot` | Интерактивный Telegram-бот (inline-кнопки, Self-Learning, команды) |
+| `python main.py --web --port 8080` | Локальный Web Dashboard (Kanban CRM, аналитика, импорт резюме) |
+| `python main.py --scheduler --interval-min 30` | Автономный фоновый цикл сбора по таймеру |
+| `python main.py --import-resume cv.pdf` | Генерация YAML-профиля из `.pdf`/`.md`/`.txt` резюме через AI |
+| `python main.py --check-config` | Проверить схему конфига (v2 или legacy v1), профили и наличие ключей |
+| `python main.py --stats` | Показать сводку БД, воронку CRM, Skill-Gaps и здоровье источников |
+
+---
+
+## 🧪 Разработка и тесты
+
+```bash
+pip install -e ".[dev]"
+ruff check job_radar tests main.py
+pytest -v
+```
 
 ---
 
 ## 📂 Структура проекта
 
 ```text
-├── .github/workflows/job_radar.yml  # Автозапуск 24/7 в GitHub Actions
-├── sources/                         # Модульные коннекторы к источникам данных
-├── exporters/                       # Модули доставки (Telegram, Excel/CSV, Google Sheets)
-├── config.yaml                      # Источники, ключевые слова, стоп-слова, профиль
-├── config.py                        # Загрузка .env и config.yaml
-├── db.py                            # SQLite: двухуровневая дедупликация
-├── ai_scorer.py                     # Скоринг 0–100 и генерация писем через Gemini
-├── main.py                          # Главный оркестратор + CLI
-├── requirements.txt                 # Зависимости Python
-└── .env.example                     # Шаблон переменных окружения
+├── main.py                              # CLI-точка входа (пайплайн, бот, веб, планировщик, импорт резюме)
+├── pyproject.toml                       # Зависимости, ruff, pytest
+├── Dockerfile & docker-compose.yml      # Автономный запуск 24/7 (web + bot + scheduler)
+├── CHANGELOG.md                         # Полный лог изменений релиза v2.0.0
+├── LICENSE                              # MIT License
+├── config.example.yaml                  # Шаблон глобальной конфигурации v2
+├── profiles/example_universal.yaml      # Шаблон профиля поиска
+├── .github/workflows/job_radar.yml      # GitHub Actions 24/7 с веткой radar-state
+├── job_radar/
+│   ├── config_schema.py                 # Pydantic v2 схемы + автомиграция legacy v1
+│   ├── http_client.py                   # Потокобезопасный HTTP-клиент + per-host rate limiter
+│   ├── normalization.py                 # Нормализация, RapidFuzz, ЗП/валюты, контакты, даты
+│   ├── db.py                            # SQLite WAL v3, миграция v1->v3, CRM, блоклист, аналитика
+│   ├── pipeline.py                      # Оркестратор: параллельный сбор, hydration, Self-Learning скоринг
+│   ├── bot.py                           # Интерактивный Telegram-бот (long-polling, inline-кнопки, команды)
+│   ├── web/                             # Локальный Web Dashboard (FastAPI + Kanban CRM + аналитика + резюме)
+│   ├── sources/                         # 11 плагинных источников (HH/KZ/Zarplata/Habr/Geekjob/Getmatch/Rabota/SuperJob/TG/Remotive/RemoteOK)
+│   ├── llm/                             # Провайдеры (Gemini + OpenAI-compatible), роутер, 2-фазный скорер, Copilot
+│   └── exporters/                       # Telegram (HTML-safe + кнопки + 429 retry), Excel (2 листа)/CSV, Google Sheets
+└── tests/                               # 29 юнит- и интеграционных тестов (pytest)
 ```
+
+---
+
+## 🙏 Credits & License
+
+Основано на идее и первой версии [nemnogoyounosti/job-radar](https://github.com/nemnogoyounosti/job-radar). Распространяется под лицензией [MIT](LICENSE).

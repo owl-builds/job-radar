@@ -1,10 +1,17 @@
-"""Главный оркестратор AI-радара вакансий.
+"""Точка входа CLI для Universal AI Job Radar v2.
 
-Запуск:
-  python main.py                  # Полный боевой запуск
-  python main.py --dry-run        # Тестовый прогон без отправки в Telegram и Google Sheets
-  python main.py --limit 3        # Ограничить AI-анализ первыми 3 новыми вакансиями
-  python main.py --no-ai --dry-run # Проверка только парсеров и выгрузки в Excel/CSV
+Примеры запуска:
+  python main.py                                       # Боевой запуск всех активных профилей
+  python main.py --dry-run --no-ai --limit 10          # Быстрая проверка парсеров без LLM и отправки
+  python main.py --dry-run --limit 5                   # Тест с 2-фазным AI-скорингом (в dry_run_*.xlsx)
+  python main.py --profile python_ai_engineer          # Запуск только одного профиля
+  python main.py --bot                                 # Интерактивный Telegram-бот (кнопки, CRM, /run)
+  python main.py --web --port 8080                     # Локальный Web Dashboard (Kanban CRM, аналитика)
+  python main.py --scheduler --interval-min 30         # Автономный фоновый планировщик (удобно для Docker/VPS)
+  python main.py --import-resume cv.pdf --out p.yaml   # Генерация YAML-профиля из PDF/MD/TXT резюме
+  python main.py --check-config --config config.yaml   # Валидация конфигурации (v2 или legacy v1)
+  python main.py --retry-errors                        # Повторная оценка только упавших (ai_error)
+  python main.py --stats                               # Сводка по БД и здоровью источников
 """
 
 from __future__ import annotations
@@ -13,26 +20,16 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from pathlib import Path
 
-from ai_scorer import AIScorer
-from config import BASE_DIR, Settings, load_settings
-from db import VacancyDB, make_fingerprint
-from exporters.file_exporter import export_csv, export_excel
-from exporters.sheets_exporter import GoogleSheetsExporter
-from exporters.telegram_notifier import TelegramNotifier
-from sources.base import Vacancy, has_stop_word
-from sources.geekjob import fetch_geekjob
-from sources.getmatch import fetch_getmatch
-from sources.habr import fetch_habr
-from sources.hh import fetch_hh, fetch_zarplata
-from sources.rabota import fetch_rabota
-from sources.superjob import fetch_superjob
-from sources.telegram_channels import fetch_telegram_channels
+from job_radar.config_schema import RuntimeSettings, load_runtime_settings
+from job_radar.db import VacancyDB
+from job_radar.llm.copilot import extract_resume_file, generate_profile_from_resume
+from job_radar.llm.router import LLMRouter
+from job_radar.pipeline import run_pipeline
 
 
-def setup_logging(settings: Settings, verbose: bool = False) -> None:
+def setup_logging(settings: RuntimeSettings, verbose: bool = False) -> None:
     level = logging.DEBUG if verbose else logging.INFO
     log_file = settings.logs_dir / "job_radar.log"
     logging.basicConfig(
@@ -42,196 +39,174 @@ def setup_logging(settings: Settings, verbose: bool = False) -> None:
             logging.StreamHandler(sys.stdout),
             logging.FileHandler(log_file, encoding="utf-8"),
         ],
+        force=True,
     )
 
 
-def collect_vacancies(settings: Settings) -> list[Vacancy]:
-    """Собирает вакансии со всех включённых в config.yaml источников."""
-    all_items: list[Vacancy] = []
-    enabled = settings.enabled_sources
-
-    if enabled.get("habr", True):
-        all_items.extend(fetch_habr(settings.queries, settings.max_per_source, settings.remote_only))
-    if enabled.get("geekjob", True):
-        all_items.extend(fetch_geekjob(settings.queries, settings.max_per_source, settings.remote_only))
-    if enabled.get("getmatch", True):
-        gm_queries = settings.tg_keywords or settings.queries
-        all_items.extend(fetch_getmatch(gm_queries, settings.max_per_source, settings.remote_only))
-    if enabled.get("telegram", True):
-        tg_limit = max(settings.max_per_source * 5, 75)
-        tg_queries = settings.tg_keywords or settings.queries
-        all_items.extend(
-            fetch_telegram_channels(settings.telegram_channels, tg_queries, max_items=tg_limit)
-        )
-    if enabled.get("hh", True):
-        all_items.extend(
-            fetch_hh(settings.queries, settings.hh_access_token, settings.max_per_source, settings.remote_only)
-        )
-    if enabled.get("zarplata", True):
-        all_items.extend(
-            fetch_zarplata(settings.queries, settings.hh_access_token, settings.max_per_source, settings.remote_only)
-        )
-    if enabled.get("superjob", True):
-        all_items.extend(fetch_superjob(settings.queries, settings.max_per_source, settings.remote_only))
-    if enabled.get("rabota", True):
-        all_items.extend(fetch_rabota(settings.queries, settings.max_per_source, settings.remote_only))
-
-    return all_items
-
-
-def run_pipeline(dry_run: bool = False, limit: int | None = None, no_ai: bool = False) -> None:
-    logger = logging.getLogger("pipeline")
-    settings = load_settings()
-    db = VacancyDB(settings.db_path, settings.tz_offset_hours)
-    tz = timezone(timedelta(hours=settings.tz_offset_hours))
-    now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
-
-    logger.info("=== Старт AI-радара вакансий (%s) | dry_run=%s ===", now_str, dry_run)
-
-    # 1. Сбор вакансий со всех источников
-    raw_vacancies = collect_vacancies(settings)
-    logger.info("Всего собрано сырых вакансий: %d", len(raw_vacancies))
-
-    # 2. Фильтр стоп-слов и дедупликация по БД (и внутри текущего прогона, включая кросс-площадочные дубли)
-    fresh_vacancies: list[Vacancy] = []
-    batch_keys: set[tuple[str, str]] = set()
-    batch_fps: set[str] = set()
-    skipped_stop = 0
-    skipped_dup = 0
-
-    for vac in raw_vacancies:
-        key = (vac.source, vac.external_id)
-        fp = make_fingerprint(vac.title, vac.company)
-        has_company = bool(vac.company and vac.company != "Не указана")
-        if key in batch_keys or (has_company and fp in batch_fps):
-            skipped_dup += 1
-            continue
-        if has_stop_word(vac.title, settings.stop_words):
-            skipped_stop += 1
-            continue
-        if db.is_seen(vac.source, vac.external_id, vac.title, vac.company):
-            skipped_dup += 1
-            continue
-        batch_keys.add(key)
-        if has_company:
-            batch_fps.add(fp)
-        fresh_vacancies.append(vac)
-
-    logger.info(
-        "После фильтрации: новых=%d (отброшено стоп-словами=%d, дубли=%d)",
-        len(fresh_vacancies),
-        skipped_stop,
-        skipped_dup,
-    )
-
-    # 3. Равномерно перемешиваем по источникам (round-robin), чтобы в лимит AI попали все площадки
-    buckets: dict[str, list[Vacancy]] = {}
-    for vac in fresh_vacancies:
-        bucket_key = vac.source.split(":")[0]
-        buckets.setdefault(bucket_key, []).append(vac)
-
-    balanced: list[Vacancy] = []
-    while any(buckets.values()):
-        for key in list(buckets.keys()):
-            if buckets[key]:
-                balanced.append(buckets[key].pop(0))
-
-    max_to_analyze = limit if limit is not None else settings.max_ai_per_run
-    to_analyze = balanced[:max_to_analyze]
-
-    scorer = AIScorer(
-        api_key="" if no_ai else settings.gemini_api_key,
-        model=settings.gemini_model,
-        profile=settings.profile,
-    )
-
-    processed: list[dict[str, Any]] = []
-    for idx, vac in enumerate(to_analyze, start=1):
-        logger.info("[%d/%d] Оценка: %s (%s)", idx, len(to_analyze), vac.title[:60], vac.source)
-        res = scorer.score_vacancy(vac)
-        record = {
-            **vac.to_dict(),
-            "score": res.score,
-            "summary": res.summary,
-            "pros": res.pros,
-            "cons": res.cons,
-            "cover_letter": res.cover_letter,
-            "created_at": now_str,
-        }
-        if not dry_run:
-            db.save_vacancy(record)
-        processed.append(record)
-        # Пауза для бесплатного лимита Gemini (15 запросов/мин)
-        if not no_ai and settings.gemini_api_key and idx < len(to_analyze):
-            time.sleep(4.2)
-
-    # Сортируем по убыванию оценки
-    processed.sort(key=lambda x: int(x.get("score", 0)), reverse=True)
-    matched = [item for item in processed if int(item.get("score", 0)) >= settings.min_score]
-    logger.info(
-        "Оценено AI: %d | Прошли порог (>= %d): %d",
-        len(processed),
-        settings.min_score,
-        len(matched),
-    )
-
-    # 4. Локальный Excel и CSV-отчёт (всегда обновляем)
-    all_rows = processed if dry_run else db.get_all_vacancies(limit=500)
-    if all_rows:
-        export_csv(all_rows, settings.output_dir / "vacancies.csv")
-        export_excel(all_rows, settings.output_dir / "vacancies.xlsx")
-
-    # 5. Внешние доставки (Telegram + Google Sheets) — только если не dry_run
-    if dry_run:
-        logger.info("Режим --dry-run: отправка в Telegram и Google Sheets пропущена.")
-        for item in processed[:5]:
-            logger.info(
-                "  [score=%d] %s | %s | %s",
-                item["score"],
-                item["title"][:55],
-                item["source"],
-                item["url"],
-            )
+def _print_check_config(settings: RuntimeSettings) -> None:
+    cfg = settings.config
+    router = LLMRouter.from_config(cfg.llm)
+    print(f"OK: конфиг валиден ({settings.config_path})")
+    if settings.is_legacy_migrated:
+        print("  Формат: legacy v1 (автоматически мигрирован в v2)")
     else:
-        notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
-        sent = notifier.send_digest(
-            total_collected=len(raw_vacancies),
-            new_analyzed=len(processed),
-            top_vacancies=matched,
-            max_cards=settings.max_telegram_cards,
+        print(f"  Формат: v{cfg.version}")
+    print(f"  Профилей: {len(cfg.profiles)} (активных: {sum(1 for p in cfg.profiles if p.enabled)})")
+    for p in cfg.profiles:
+        enabled_src = [k for k, v in p.sources.enabled.items() if v]
+        print(
+            f"    - [{p.id}] {p.name} | enabled={p.enabled} | queries={len(p.search.queries)} "
+            f"| min_score={p.scoring.min_score} | batch={p.scoring.batch_size} | sources={', '.join(enabled_src)}"
         )
-        for item in sent:
-            db.mark_sent_telegram(item["source"], item["external_id"])
-
-        sheets = GoogleSheetsExporter(
-            sheet_id=settings.google_sheets_id,
-            credentials_source=settings.google_credentials_json,
-            base_dir=BASE_DIR,
-        )
-        exported = sheets.append_vacancies(matched)
-        for item in exported:
-            db.mark_exported_sheets(item["source"], item["external_id"])
-
-    stats = db.get_stats()
-    logger.info(
-        "=== Готово! Всего в базе: %d вакансий (отправлено в Telegram: %d) ===",
-        stats["total"],
-        stats["sent_to_telegram"],
+    print(
+        f"  LLM primary: {cfg.llm.primary.provider}:{cfg.llm.primary.model} "
+        f"(ключ найден: {'да' if bool(cfg.llm.primary.resolve_api_key()) else 'нет'})"
     )
+    print(f"  LLM fallbacks: {len(cfg.llm.fallbacks)} | активных провайдеров в роутере: {len(router.providers)}")
+    print(f"  Telegram настроен: {'да' if bool(settings.telegram_bot_token and settings.telegram_chat_id) else 'нет'}")
+    print(f"  Google Sheets настроен: {'да' if bool(settings.google_sheets_id) else 'нет'}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="AI-радар вакансий (автоматический сбор и скоринг)")
+def _print_stats(settings: RuntimeSettings, profile_filter: str | None = None) -> None:
+    db = VacancyDB(settings.db_path, settings.config.tz_offset_hours)
+    analytics = db.get_analytics(profile_id=profile_filter)
+    stats = analytics["stats"]
+    stages = analytics["stages"]
+    print(f"БД: {settings.db_path}")
+    print(
+        f"Всего вакансий: {stats['total']} | Оценено AI: {stats['scored']} (ср. балл: {stats['avg_score']}) | "
+        f"Ошибок AI: {stats['ai_errors']} | В Telegram: {stats['sent_to_telegram']}"
+    )
+    print(
+        f"Воронка CRM: новые={stages['new']} | избранные={stages['saved']} | "
+        f"отклики={stages['applied']} | собесы={stages['interview']} | офферы={stages['offer']}"
+    )
+    rows = analytics["sources"]
+    if rows:
+        print("\nСводка по источникам:")
+        print(f"{'Источник':<16} {'Всего':>7} {'Оцен.':>7} {'Ошиб.':>7} {'Ср.балл':>9} {'Макс':>6} {'В TG':>6}")
+        for r in rows:
+            avg_s = r["avg_score"] if r["avg_score"] is not None else 0.0
+            print(
+                f"{r['source_group']:<16} {r['total']:>7} {r['scored']:>7} {r['ai_errors']:>7} "
+                f"{avg_s:>9.1f} {r['max_score']:>6} {r['sent_tg']:>6}"
+            )
+    if analytics["top_skill_gaps"]:
+        gaps_str = ", ".join(f"{g['skill']} ({g['count']})" for g in analytics["top_skill_gaps"][:8])
+        print(f"\nТоп Skill-Gaps: {gaps_str}")
+    for prof in settings.config.profiles:
+        if profile_filter and prof.id != profile_filter.lower():
+            continue
+        unhealthy = db.get_unhealthy_sources(prof.id, settings.config.delivery.health_alert_threshold)
+        if unhealthy:
+            print(f"\n[!] Деградировавшие источники ({prof.id}):")
+            for u in unhealthy:
+                print(f"  - {u['source']} ({u['consecutive_failures']} раз подряд): {u['last_error']}")
+
+
+def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: Path | None, lang: str) -> int:
+    router = LLMRouter.from_config(settings.config.llm)
+    if not router.is_available:
+        print("Ошибка: для импорта резюме нужен настроенный LLM API-ключ в .env.", file=sys.stderr)
+        return 2
+    text = extract_resume_file(resume_path)
+    profile, yaml_text = generate_profile_from_resume(router, text, language=lang)
+    target = out_path or (settings.base_dir / "profiles" / f"{profile.id}.local.yaml")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml_text, encoding="utf-8")
+    print(f"OK: профиль '{profile.name}' ({profile.id}) сохранён в {target}")
+    print("Добавь этот путь в profile_files внутри config.yaml и проверь через: python main.py --check-config")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Universal AI Job Radar v2")
+    parser.add_argument("--config", type=Path, default=None, help="Путь к YAML-файлу конфигурации")
+    parser.add_argument("--profile", type=str, default=None, help="Запустить только указанный ID профиля")
     parser.add_argument("--dry-run", action="store_true", help="Тестовый запуск без записи в БД, Telegram и Sheets")
     parser.add_argument("--limit", type=int, default=None, help="Максимум вакансий на AI-анализ за запуск")
-    parser.add_argument("--no-ai", action="store_true", help="Отключить запросы к Gemini (проверить только парсеры)")
-    parser.add_argument("--verbose", action="store_true", help="Подробные логи")
-    args = parser.parse_args()
+    parser.add_argument("--no-ai", action="store_true", help="Отключить запросы к LLM (проверить только парсеры)")
+    parser.add_argument("--retry-errors", action="store_true", help="Переанализировать только вакансии со status='ai_error'")
+    parser.add_argument("--check-config", action="store_true", help="Проверить корректность конфига и выйти")
+    parser.add_argument("--stats", action="store_true", help="Показать статистику БД, CRM и здоровье источников")
+    parser.add_argument("--bot", action="store_true", help="Запустить интерактивный Telegram-бот (long-polling)")
+    parser.add_argument("--web", action="store_true", help="Запустить локальный Web Dashboard (FastAPI)")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Хост для --web (по умолчанию 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8080, help="Порт для --web (по умолчанию 8080)")
+    parser.add_argument("--scheduler", action="store_true", help="Запустить автономный фоновый цикл сбора по таймеру")
+    parser.add_argument("--interval-min", type=int, default=30, help="Интервал между прогонами в минутах для --scheduler")
+    parser.add_argument("--import-resume", type=Path, default=None, help="Путь к резюме (.pdf/.md/.txt) для генерации профиля")
+    parser.add_argument("--out", type=Path, default=None, help="Куда сохранить YAML при --import-resume")
+    parser.add_argument("--lang", type=str, default="ru", choices=["ru", "en"], help="Язык профиля при --import-resume")
+    parser.add_argument("--verbose", action="store_true", help="Подробное логирование (DEBUG)")
+    args = parser.parse_args(argv)
 
-    settings = load_settings()
+    try:
+        settings = load_runtime_settings(config_path=args.config)
+    except Exception as exc:
+        print(f"Ошибка загрузки конфигурации: {exc}", file=sys.stderr)
+        return 2
+
+    if args.check_config:
+        _print_check_config(settings)
+        return 0
+
+    if args.stats:
+        _print_stats(settings, profile_filter=args.profile)
+        return 0
+
     setup_logging(settings, verbose=args.verbose)
-    run_pipeline(dry_run=args.dry_run, limit=args.limit, no_ai=args.no_ai)
+
+    if args.import_resume is not None:
+        return _run_import_resume(settings, args.import_resume, args.out, args.lang)
+
+    if args.bot:
+        from job_radar.bot import InteractiveTelegramBot
+
+        InteractiveTelegramBot(settings).run_forever()
+        return 0
+
+    if args.web:
+        from job_radar.web.app import run_web_server
+
+        run_web_server(settings, host=args.host, port=args.port)
+        return 0
+
+    if args.scheduler:
+        interval_sec = max(60, int(args.interval_min) * 60)
+        log = logging.getLogger("scheduler")
+        log.info("Фоновый планировщик запущен (интервал: %d мин). Ctrl+C для остановки.", args.interval_min)
+        while True:
+            try:
+                run_pipeline(
+                    settings,
+                    profile_filter=args.profile,
+                    dry_run=args.dry_run,
+                    limit=args.limit,
+                    no_ai=args.no_ai,
+                )
+            except KeyboardInterrupt:
+                log.info("Планировщик остановлен по Ctrl+C.")
+                break
+            except Exception as exc:
+                log.error("Ошибка очередного прогона планировщика: %s", exc)
+            try:
+                time.sleep(interval_sec)
+            except KeyboardInterrupt:
+                log.info("Планировщик остановлен по Ctrl+C.")
+                break
+        return 0
+
+    run_pipeline(
+        settings,
+        profile_filter=args.profile,
+        dry_run=args.dry_run,
+        limit=args.limit,
+        no_ai=args.no_ai,
+        retry_errors_only=args.retry_errors,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

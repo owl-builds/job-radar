@@ -1,0 +1,57 @@
+# Универсальная конфигурация AI Job Radar v2
+# Скопируй этот файл в config.yaml (он в .gitignore) и настрой под свои карьерные треки.
+
+version: 2
+tz_offset_hours: 3
+
+# Настройки LLM-роутера (основной провайдер + резервные на случай лимитов/сбоев)
+llm:
+  primary:
+    provider: gemini                  # gemini | openai_compatible
+    model: gemini-2.5-flash-lite
+    api_key_env: GEMINI_API_KEY
+    base_url: ""                      # например: https://openrouter.ai/api/v1 или http://localhost:11434/v1
+    rpm_limit: 15                     # 0 — без искусственной паузы (удобно для локального Ollama / платных API)
+    timeout_sec: 45
+    temperature: 0.25
+    max_retries: 3
+  fallbacks: []
+  # Пример резервного провайдера через OpenRouter / Groq / Ollama:
+  # - provider: openai_compatible
+  #   model: deepseek/deepseek-chat-v3-0324
+  #   api_key_env: OPENROUTER_API_KEY
+  #   base_url: https://openrouter.ai/api/v1
+  #   rpm_limit: 20
+  #   timeout_sec: 45
+
+# Сетевые настройки (общие для всех парсеров)
+http:
+  user_agent: "UniversalJobRadar/2.0"
+  timeout_sec: 15
+  max_workers: 6                      # Параллельный сбор источников
+  per_host_delay_sec: 0.25            # Вежливая пауза между запросами на один домен
+  proxy: ""                           # Опционально (если пусто — читает HTTP_PROXY / HTTPS_PROXY из .env)
+
+# Параметры доставки и алертов
+delivery:
+  max_telegram_cards: 10              # Максимум карточек за один прогон (остальные доотправятся позже из очереди БД)
+  quiet_hours: []                     # Например [23, 7] — не беспокоить с 23:00 до 07:00
+  health_alert_threshold: 3           # Прислать алерт, если источник упал/вернул 0 три прогона подряд
+  export_limit: 2000                  # Максимум строк в локальных Excel/CSV отчётах
+
+# Курсы валют к базовой валюте (RUB) для фильтра минимальной зарплаты
+currency_rates:
+  RUB: 1.0
+  RUR: 1.0
+  KZT: 0.19
+  USD: 95.0
+  EUR: 103.0
+  BYN: 29.0
+  UZS: 0.0075
+
+# Внешние файлы профилей (опционально, удобно держать личные треки в profiles/*.local.yaml)
+profile_files:
+  - "profiles/example_universal.yaml"
+
+# Профили можно задавать и прямо здесь в списке profiles: []
+profiles: []

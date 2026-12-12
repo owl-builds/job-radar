@@ -1,18 +1,30 @@
-# Окружение и секреты
-.venv/
+# Секреты и локальные конфиги
 .env
+config.yaml
+profiles/*.local.yaml
 google_credentials.json
+*.credentials.json
 
-# Кэш Python
+# База данных и артефакты запуска
+vacancies.db
+vacancies.db-shm
+vacancies.db-wal
+output/
+logs/
+
+# Python / окружение / кэши
+.venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
 
-# Локальные данные, БД и отчёты (в GitHub Actions БД хранится в actions/cache)
-vacancies.db
-STATE.md
-logs/
-output/
-*.log
-.DS_Store
-Thumbs.db
+# Эталонная папка оригинала (если присутствует локально)
+job-radar-main/
+.temp/
