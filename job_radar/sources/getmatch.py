@@ -56,11 +56,10 @@ class GetmatchSource(BaseSource):
 
                 title = str(item.get("position") or "").strip()
                 stack = " ".join(str(t) for t in (item.get("stack") or []))
-                desc = clean_html(str(item.get("offer_description") or ""), max_len=2800)
-                searchable = f"{title} {stack} {desc}"
-
-                if not matches_keywords(searchable, compiled):
+                # Фильтруем по заголовку + стеку (чтобы случайное слово в длинном тексте не тянуло чужой стек)
+                if not matches_keywords(f"{title} {stack}", compiled):
                     continue
+                desc = clean_html(str(item.get("offer_description") or ""), max_len=2800)
 
                 is_remote = "remote" in str(item.get("remote_options") or "").lower()
                 if search.remote_only and not is_remote:

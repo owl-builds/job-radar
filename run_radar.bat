@@ -1,0 +1,14 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+if not exist ".venv\Scripts\python.exe" (
+    echo [INFO] Virtual environment not found. Please run start_setup.bat first.
+    pause
+    exit /b 1
+)
+
+echo === Running Universal AI Job Radar v2.1 ===
+".venv\Scripts\python.exe" main.py %*
+echo.
+pause

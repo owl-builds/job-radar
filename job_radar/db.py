@@ -826,17 +826,30 @@ class VacancyDB:
                     )
         return unhealthy
 
+    def save_skipped(self, profile_id: str, vac_dict: dict[str, Any], reason: str) -> int:
+        """Сохраняет отсеянную после hydration вакансию (status='skipped'), чтобы не качать её повторно."""
+        return self.upsert_vacancy(
+            {
+                **vac_dict,
+                "profile_id": profile_id,
+                "status": "skipped",
+                "score": 0,
+                "summary": reason[:300],
+                "cons": reason[:200],
+            }
+        )
+
     def get_all_vacancies(self, profile_id: str | None = None, limit: int = 2000) -> list[dict[str, Any]]:
+        """Возвращает оценённые/ошибочные вакансии (без pre-filtered skipped мусора) для Excel/CSV."""
         with self._connect() as conn:
             if profile_id:
                 rows = conn.execute(
                     """
                     SELECT id, profile_id, source, title, company, salary, location, score,
-                           status, user_stage, user_feedback, user_notes, follow_up_at,
-                           summary, pros, cons, red_flags, ats_gaps, contacts,
+                           status, user_stage, summary, pros, cons, red_flags, ats_gaps, contacts,
                            cover_letter, url, published_at, created_at, llm_model
                     FROM vacancies
-                    WHERE profile_id = ?
+                    WHERE profile_id = ? AND status != 'skipped'
                     ORDER BY created_at DESC, score DESC
                     LIMIT ?
                     """,
@@ -846,10 +859,10 @@ class VacancyDB:
                 rows = conn.execute(
                     """
                     SELECT id, profile_id, source, title, company, salary, location, score,
-                           status, user_stage, user_feedback, user_notes, follow_up_at,
-                           summary, pros, cons, red_flags, ats_gaps, contacts,
+                           status, user_stage, summary, pros, cons, red_flags, ats_gaps, contacts,
                            cover_letter, url, published_at, created_at, llm_model
                     FROM vacancies
+                    WHERE status != 'skipped'
                     ORDER BY created_at DESC, score DESC
                     LIMIT ?
                     """,

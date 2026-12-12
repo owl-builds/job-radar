@@ -1,4 +1,10 @@
-"""Сборщики семейства HeadHunter: hh.ru, hh.kz и zarplata.ru (API + SSR + Full-Text Hydration)."""
+"""Сборщики семейства HeadHunter: hh.ru, hh.kz и zarplata.ru.
+
+Поддерживает:
+- Двухрежимный поиск: `queries` строго по заголовку (`search_field=name`) и `fulltext_queries` по всему описанию.
+- Официальный API + автоматический SSR fallback + извлечение формата работы (Удалённо/Гибрид).
+- Full-Text Hydration через публичный endpoint `api.hh.ru/vacancies/{id}` с HTML fallback.
+"""
 
 from __future__ import annotations
 
@@ -15,32 +21,58 @@ from job_radar.sources.registry import register_source
 logger = logging.getLogger(__name__)
 
 
+def _build_query_plan(queries: list[str], fulltext_queries: list[str]) -> list[tuple[str, bool]]:
+    """Возвращает список (запрос, искать_только_в_заголовке)."""
+    plan: list[tuple[str, bool]] = [(q, True) for q in queries if q]
+    seen_ft: set[str] = set()
+    for fq in fulltext_queries:
+        low = fq.strip().lower()
+        if low and low not in seen_ft:
+            seen_ft.add(low)
+            plan.append((fq.strip(), False))
+    return plan
+
+
+def _extract_ssr_work_format(item: dict[str, Any]) -> str:
+    """Извлекает пометку удалёнки/гибрида из SSR-карточки hh.ru / hh.kz / zarplata.ru."""
+    raw_dump = json.dumps(
+        item.get("workFormats") or item.get("vacancyProperties") or {},
+        ensure_ascii=False,
+    ).lower()
+    if "remote" in raw_dump or "удал" in raw_dump or bool(item.get("@remoteWork") or item.get("remoteWork")):
+        return "Удалённо"
+    if "hybrid" in raw_dump or "гибрид" in raw_dump:
+        return "Гибрид"
+    return ""
+
+
 class _HHFamilySource(BaseSource):
     host: str = "hh.ru"
     web_base: str = "https://hh.ru"
 
     def _collect_via_api(self, ctx: SourceContext) -> tuple[list[Vacancy], list[str]] | None:
         search = ctx.profile.search
-        queries = search.queries
-        if not queries:
+        plan = _build_query_plan(search.queries, search.fulltext_queries)
+        if not plan:
             return [], []
 
         headers = {"Authorization": f"Bearer {ctx.hh_access_token}"} if ctx.hh_access_token else {}
         groups: list[list[Vacancy]] = []
         errors: list[str] = []
         seen_ids: set[str] = set()
-        per_query = max(4, (search.max_per_source + len(queries) - 1) // max(len(queries), 1))
+        per_query = max(3, (search.max_per_source + len(plan) - 1) // max(len(plan), 1))
 
-        for query in queries:
+        for query, title_only in plan:
             query_items: list[Vacancy] = []
             params: dict[str, Any] = {
                 "host": self.host,
                 "text": query,
-                "search_field": "name",
                 "per_page": min(per_query * 2, 20),
                 "order_by": "publication_time",
                 "period": min(max(search.max_age_days, 1), 30) if search.max_age_days else 7,
             }
+            if title_only:
+                params["search_field"] = "name"
             if search.remote_only:
                 params["schedule"] = "remote"
             if search.area_ids:
@@ -68,11 +100,22 @@ class _HHFamilySource(BaseSource):
                 snippet = item.get("snippet") or {}
                 req = clean_html(str(snippet.get("requirement") or ""), max_len=1000)
                 resp_txt = clean_html(str(snippet.get("responsibility") or ""), max_len=1000)
-                desc = " | ".join(p for p in [f"Требования: {req}" if req else "", f"Обязанности: {resp_txt}" if resp_txt else ""] if p)
+                desc = " | ".join(
+                    p
+                    for p in [
+                        f"Требования: {req}" if req else "",
+                        f"Обязанности: {resp_txt}" if resp_txt else "",
+                    ]
+                    if p
+                )
 
                 area = (item.get("area") or {}).get("name") or "Не указан"
                 schedule = (item.get("schedule") or {}).get("name") or ""
-                location = f"{area} ({schedule})" if schedule else area
+                work_fmt = ", ".join(
+                    (wf.get("name") or "") for wf in (item.get("work_format") or []) if wf.get("name")
+                )
+                fmt_label = work_fmt or schedule
+                location = f"{area} ({fmt_label})" if fmt_label else area
 
                 sal_obj = item.get("salary") or {}
                 parsed_sal = parse_salary_range(
@@ -105,24 +148,25 @@ class _HHFamilySource(BaseSource):
 
     def _collect_via_ssr(self, ctx: SourceContext) -> tuple[list[Vacancy], list[str]]:
         search = ctx.profile.search
-        queries = search.queries
-        if not queries:
+        plan = _build_query_plan(search.queries, search.fulltext_queries)
+        if not plan:
             return [], []
 
         groups: list[list[Vacancy]] = []
         errors: list[str] = []
         seen_ids: set[str] = set()
-        per_query = max(4, (search.max_per_source + len(queries) - 1) // max(len(queries), 1))
+        per_query = max(3, (search.max_per_source + len(plan) - 1) // max(len(plan), 1))
 
-        for query in queries:
+        for query, title_only in plan:
             query_items: list[Vacancy] = []
             params: dict[str, Any] = {
                 "text": query,
-                "search_field": "name",
                 "items_on_page": min(per_query * 2, 20),
                 "order_by": "publication_time",
                 "search_period": min(max(search.max_age_days, 1), 30) if search.max_age_days else 7,
             }
+            if title_only:
+                params["search_field"] = "name"
             if search.remote_only:
                 params["schedule"] = "remote"
             if search.area_ids:
@@ -149,6 +193,8 @@ class _HHFamilySource(BaseSource):
                 company = str((item.get("company") or {}).get("name") or "Не указана").strip()
                 url = str((item.get("links") or {}).get("desktop") or f"{self.web_base}/vacancy/{ext_id}")
                 area = str((item.get("area") or {}).get("name") or "Не указан").strip()
+                fmt = _extract_ssr_work_format(item)
+                location = f"{area} ({fmt})" if fmt else area
 
                 snippet = item.get("snippet") or {}
                 req_txt = clean_html(str(snippet.get("req") or ""), max_len=1000)
@@ -161,11 +207,8 @@ class _HHFamilySource(BaseSource):
                     ]
                     if p
                 ]
-                props = (item.get("vacancyProperties") or {}).get("properties") or []
-                if props:
-                    desc_parts.append("Формат: " + ", ".join(str(x) for x in props))
                 if not desc_parts:
-                    desc_parts = [f"Вакансия: {title}", f"Компания: {company}", f"Город: {area}"]
+                    desc_parts = [f"Вакансия: {title}", f"Компания: {company}", f"Локация: {location}"]
 
                 comp = item.get("compensation") or {}
                 parsed_sal = parse_salary_range(
@@ -187,7 +230,7 @@ class _HHFamilySource(BaseSource):
                         salary_min_norm=parsed_sal.min_rub,
                         salary_max_norm=parsed_sal.max_rub,
                         salary_currency=parsed_sal.currency,
-                        location=area,
+                        location=location,
                         published_at=str(pub_time),
                         description=" | ".join(desc_parts)[:2500],
                     )
@@ -219,7 +262,7 @@ class _HHFamilySource(BaseSource):
         return ssr_items, ssr_errors
 
     def hydrate(self, vacancy: Vacancy, ctx: SourceContext) -> Vacancy:
-        """Дозагружает полное описание и key_skills через публичный endpoint api.hh.ru/vacancies/{id}."""
+        """Дозагружает полное описание и key_skills через API с автоматическим HTML fallback."""
         if vacancy.hydrated:
             return vacancy
         headers = {"Authorization": f"Bearer {ctx.hh_access_token}"} if ctx.hh_access_token else {}
@@ -236,12 +279,16 @@ class _HHFamilySource(BaseSource):
                 exp = (data.get("experience") or {}).get("name") or ""
                 emp = (data.get("employment") or {}).get("name") or ""
                 sched = (data.get("schedule") or {}).get("name") or ""
+                work_fmts = [str(wf.get("name")) for wf in (data.get("work_format") or []) if wf.get("name")]
                 parts: list[str] = []
                 if skills:
                     parts.append("Ключевые навыки: " + ", ".join(skills))
-                meta_line = ", ".join(x for x in (exp, emp, sched) if x)
+                meta_line = ", ".join(x for x in (exp, emp, sched, *work_fmts) if x)
                 if meta_line:
                     parts.append("Условия: " + meta_line)
+                    if any("удал" in m.lower() or "remote" in m.lower() for m in (sched, *work_fmts)):
+                        if "удал" not in vacancy.location.lower():
+                            vacancy.location = f"{vacancy.location} (Удалённо)"
                 if full_desc:
                     parts.append(full_desc)
                 if parts:
@@ -260,8 +307,34 @@ class _HHFamilySource(BaseSource):
                     vacancy.salary_currency = parsed.currency
                 vacancy.hydrated = True
                 vacancy.enrich_derived_fields(ctx.currency_rates)
+                return vacancy
         except Exception as exc:
-            logger.debug("%s hydrate(%s) ошибка: %s", self.name, vacancy.external_id, exc)
+            logger.debug("%s hydrate API(%s) ошибка: %s", self.name, vacancy.external_id, exc)
+
+        # Fallback: парсинг HTML-страницы карточки по data-qa
+        try:
+            resp = ctx.client.get(vacancy.url, browser=True)
+            if resp.ok:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                desc_el = soup.find(attrs={"data-qa": "vacancy-description"})
+                fmt_parts = []
+                for qa in ("work-formats-text", "vacancy-view-work-schedule", "vacancy-experience"):
+                    el = soup.find(attrs={"data-qa": qa})
+                    if el:
+                        fmt_parts.append(el.get_text(" ", strip=True))
+                if desc_el:
+                    full_text = clean_html(str(desc_el), max_len=3200)
+                    if fmt_parts:
+                        fmt_str = " | ".join(fmt_parts)
+                        vacancy.description = f"Условия: {fmt_str}\n{full_text}"[:3500]
+                        if ("удал" in fmt_str.lower() or "remote" in fmt_str.lower()) and "удал" not in vacancy.location.lower():
+                            vacancy.location = f"{vacancy.location} (Удалённо)"
+                    elif len(full_text) > len(vacancy.description):
+                        vacancy.description = full_text
+                vacancy.hydrated = True
+                vacancy.enrich_derived_fields(ctx.currency_rates)
+        except Exception as exc:
+            logger.debug("%s hydrate HTML(%s) ошибка: %s", self.name, vacancy.external_id, exc)
         return vacancy
 
 

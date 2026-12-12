@@ -126,11 +126,13 @@ class DeliveryConfig(BaseModel):
 
 class FilterConfig(BaseModel):
     queries: list[str] = Field(default_factory=list)
+    fulltext_queries: list[str] = Field(default_factory=list)
     tg_keywords: list[str] = Field(default_factory=list)
     stop_words_title: list[str] = Field(default_factory=list)
     stop_words_description: list[str] = Field(default_factory=list)
     company_blacklist: list[str] = Field(default_factory=list)
     remote_only: bool = False
+    allowed_office_cities: list[str] = Field(default_factory=list)
     area_ids: list[str] = Field(default_factory=list)
     min_salary: int | None = Field(default=None, ge=0)
     salary_currency: str = "RUB"
@@ -141,10 +143,12 @@ class FilterConfig(BaseModel):
 
     @field_validator(
         "queries",
+        "fulltext_queries",
         "tg_keywords",
         "stop_words_title",
         "stop_words_description",
         "company_blacklist",
+        "allowed_office_cities",
         "area_ids",
         mode="before",
     )
@@ -183,7 +187,8 @@ class SourcesConfig(BaseModel):
     telegram_channels: list[str] = Field(default_factory=list)
     telegram_job_markers: list[str] = Field(default_factory=list)
     telegram_max_per_channel: int = Field(default=8, ge=1, le=50)
-    getmatch_pages: int = Field(default=2, ge=1, le=10)
+    geekjob_pages: int = Field(default=3, ge=1, le=10)
+    getmatch_pages: int = Field(default=3, ge=1, le=10)
 
     @field_validator("telegram_channels", mode="before")
     @classmethod
@@ -268,6 +273,8 @@ def migrate_legacy_config(raw: dict[str, Any]) -> dict[str, Any]:
     search_raw = dict(raw.get("search") or {})
     if "stop_words" in search_raw and "stop_words_title" not in search_raw:
         search_raw["stop_words_title"] = search_raw.pop("stop_words")
+    if "min_salary_rub" in search_raw and "min_salary" not in search_raw:
+        search_raw["min_salary"] = search_raw.pop("min_salary_rub")
 
     scoring_raw = dict(raw.get("scoring") or raw.get("ai") or {})
     max_tg_cards = scoring_raw.pop("max_telegram_cards", 10)

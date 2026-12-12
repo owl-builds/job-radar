@@ -11,7 +11,4 @@ openai>=1.50.0
 openpyxl>=3.1.5
 gspread>=6.1.4
 google-auth>=2.35.0
-fastapi>=0.115.0
-uvicorn>=0.32.0
-python-multipart>=0.0.12
 pypdf>=5.0.0

@@ -11,12 +11,12 @@ from openpyxl import load_workbook
 from job_radar.exporters.file_exporter import export_csv, export_excel
 from job_radar.normalization import compile_keyword_patterns
 from job_radar.sources.base import Vacancy, apply_json_ld_to_vacancy, extract_json_ld_job_posting
-from job_radar.sources.hh import HHSource
+from job_radar.sources.hh import HHSource, _build_query_plan, _extract_ssr_work_format
 from job_radar.sources.remotive import parse_remotive_payload
 from job_radar.sources.telegram_channels import parse_telegram_channel_html
 
 
-def test_hh_ssr_template_parser() -> None:
+def test_hh_ssr_template_parser_and_fulltext_plan() -> None:
     payload = {
         "vacancySearchResult": {
             "vacancies": [
@@ -28,6 +28,11 @@ def test_hh_ssr_template_parser() -> None:
     items = HHSource._parse_ssr_html(html)
     assert len(items) == 1
     assert items[0]["vacancyId"] == "777"
+
+    plan = _build_query_plan(["Python"], ["Cursor", "n8n"])
+    assert plan == [("Python", True), ("Cursor", False), ("n8n", False)]
+    assert _extract_ssr_work_format({"workFormats": [{"name": "Удалённо"}]}) == "Удалённо"
+    assert _extract_ssr_work_format({"workFormats": [{"name": "Гибрид"}]}) == "Гибрид"
 
 
 def test_json_ld_job_posting_hydration() -> None:
@@ -65,6 +70,14 @@ def test_telegram_channel_parser_preserves_embedded_links_and_filters_age() -> N
         <div class="tgme_widget_message_text">
           Ищем Python / AI разработчика на удалёнку, вилка от 180 000 ₽.
           <a href="https://forms.gle/apply123">Откликнуться здесь</a>, контакт @hr_kate
+        </div>
+        <time datetime="{now_iso}"></time>
+      </div>
+    </div>
+    <div class="tgme_widget_message_wrap">
+      <div class="tgme_widget_message" data-post="job_python/102">
+        <div class="tgme_widget_message_text">
+          #резюме Привет, меня зовут Иван, ищу работу Python разработчиком на удалёнку, 200 000 ₽.
         </div>
         <time datetime="{now_iso}"></time>
       </div>

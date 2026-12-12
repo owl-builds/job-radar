@@ -158,3 +158,20 @@ def test_source_health_monitoring(tmp_path: Path) -> None:
     assert len(unhealthy) == 1
     assert unhealthy[0]["source"] == "superjob"
     assert unhealthy[0]["last_error"] == "HTTP 403"
+
+
+def test_save_skipped_marks_seen_but_hides_from_excel(tmp_path: Path) -> None:
+    db = VacancyDB(tmp_path / "skip.db")
+    db.save_skipped(
+        "default",
+        {
+            "source": "hh",
+            "external_id": "321",
+            "title": "Офисный Python",
+            "company": "ООО Офис",
+            "url": "https://hh.ru/vacancy/321",
+        },
+        reason="Отсеяно до AI (geo)",
+    )
+    assert db.is_seen("default", "hh", "321", "Офисный Python", "ООО Офис")
+    assert db.get_all_vacancies("default") == []

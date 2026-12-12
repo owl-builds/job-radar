@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "2.0.0"
-description = "Универсальный модульный AI-радар вакансий с мульти-профилями, мульти-LLM роутером и 2-фазным батч-скорингом"
+version = "2.1.0"
+description = "Универсальный AI-радар вакансий: 11 источников, Full-Text Hydration, мульти-LLM 2-фазный батч-скоринг и автозапуск 24/7 в GitHub Actions"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -23,9 +23,6 @@ dependencies = [
     "openpyxl>=3.1.5",
     "gspread>=6.1.4",
     "google-auth>=2.35.0",
-    "fastapi>=0.115.0",
-    "uvicorn>=0.32.0",
-    "python-multipart>=0.0.12",
     "pypdf>=5.0.0",
 ]
 
@@ -33,7 +30,6 @@ dependencies = [
 dev = [
     "pytest>=8.3.0",
     "ruff>=0.7.0",
-    "httpx>=0.27.0",
 ]
 
 [project.scripts]

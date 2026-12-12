@@ -1,13 +1,17 @@
-"""Сборщик вакансий с Geekjob.ru (публичный JSON API + Full-Text Hydration карточки)."""
+"""Сборщик вакансий с Geekjob.ru (быстрая общая лента JSON API + Full-Text Hydration карточки)."""
 
 from __future__ import annotations
 
 import logging
-from urllib.parse import quote_plus
 
 from bs4 import BeautifulSoup
 
-from job_radar.normalization import clean_html, interleave_groups, parse_salary_range
+from job_radar.normalization import (
+    clean_html,
+    compile_keyword_patterns,
+    matches_keywords,
+    parse_salary_range,
+)
 from job_radar.sources.base import (
     BaseSource,
     SourceContext,
@@ -19,52 +23,65 @@ from job_radar.sources.registry import register_source
 
 logger = logging.getLogger(__name__)
 
-API_URL = "https://geekjob.ru/json/find/vacancy?page=1&qs={query}"
+FEED_URL = "https://geekjob.ru/json/find/vacancy"
 
 
 @register_source("geekjob")
 class GeekjobSource(BaseSource):
     def _collect(self, ctx: SourceContext) -> tuple[list[Vacancy], list[str]]:
         search = ctx.profile.search
-        queries = search.queries
-        if not queries:
-            return [], []
+        keywords = search.tg_keywords or search.queries
+        compiled = compile_keyword_patterns(keywords)
+        pages = ctx.profile.sources.geekjob_pages
 
-        groups: list[list[Vacancy]] = []
+        results: list[Vacancy] = []
         errors: list[str] = []
         seen_ids: set[str] = set()
-        per_query = max(4, (search.max_per_source + len(queries) - 1) // max(len(queries), 1))
 
-        for query in queries:
-            query_items: list[Vacancy] = []
-            url = API_URL.format(query=quote_plus(query))
+        for page in range(1, pages + 1):
+            if len(results) >= search.max_per_source:
+                break
+            params: dict[str, int] = {"page": page}
             if search.remote_only:
-                url += "&rf=1"
+                params["rf"] = 1
             try:
-                payload = ctx.client.get_json(url)
+                payload = ctx.client.get_json(FEED_URL, params=params)
+                data = payload.get("data") or []
             except Exception as exc:
-                errors.append(f"'{query}': {exc}")
-                logger.warning("Geekjob: ошибка по запросу '%s': %s", query, exc)
-                continue
+                errors.append(f"page {page}: {exc}")
+                logger.warning("Geekjob: ошибка загрузки страницы %d: %s", page, exc)
+                break
 
-            for item in payload.get("data", []):
-                if len(query_items) >= per_query:
+            if not data:
+                break
+
+            for item in data:
+                if len(results) >= search.max_per_source:
                     break
                 ext_id = str(item.get("id") or "").strip()
                 if not ext_id or ext_id in seen_ids:
                     continue
-                seen_ids.add(ext_id)
 
                 title = str(item.get("position") or "Без названия").strip()
+                tags_str = " ".join(str(x) for x in (item.get("tags") or []) if x)
+                if not matches_keywords(f"{title} {tags_str}", compiled):
+                    continue
+
+                seen_ids.add(ext_id)
                 company = str((item.get("company") or {}).get("name") or "Не указана").strip()
                 salary_raw = str(item.get("salary") or "").strip()
                 parsed_sal = parse_salary_range(salary_raw, rates=ctx.currency_rates)
                 city = str(item.get("city") or "").strip()
-                is_remote = bool(item.get("remote"))
+                fmt_obj = item.get("jobFormat") or {}
+                is_remote = bool(item.get("remote") or fmt_obj.get("remote"))
+                is_inhouse = bool(fmt_obj.get("inhouse"))
+
                 if is_remote and city:
-                    location = f"Удалённо ({city})"
+                    location = f"{city} (Удалённо)"
                 elif is_remote:
                     location = "Удалённо"
+                elif city and is_inhouse:
+                    location = f"{city} (Офис)"
                 else:
                     location = city or "Не указан"
 
@@ -73,10 +90,12 @@ class GeekjobSource(BaseSource):
                 vacancy_url = f"https://geekjob.ru/vacancy/{ext_id}"
 
                 desc_parts = [f"Позиция: {title}", f"Компания: {company}", f"Формат: {location}"]
+                if tags_str:
+                    desc_parts.append(f"Теги: {tags_str}")
                 if item.get("level"):
                     desc_parts.append(f"Уровень: {item['level']}")
 
-                query_items.append(
+                results.append(
                     Vacancy(
                         source="geekjob",
                         external_id=ext_id,
@@ -92,11 +111,8 @@ class GeekjobSource(BaseSource):
                         description=" | ".join(desc_parts),
                     )
                 )
-            if query_items:
-                groups.append(query_items)
 
-        results = interleave_groups(groups)
-        logger.info("Geekjob: собрано %d вакансий", len(results))
+        logger.info("Geekjob: собрано %d вакансий (проверено до %d стр.)", len(results), pages)
         return results, errors
 
     def hydrate(self, vacancy: Vacancy, ctx: SourceContext) -> Vacancy:
@@ -111,7 +127,11 @@ class GeekjobSource(BaseSource):
                     apply_json_ld_to_vacancy(vacancy, jp, ctx.currency_rates)
                 else:
                     soup = BeautifulSoup(resp.text, "html.parser")
-                    desc_el = soup.select_one("#vacancy-description") or soup.select_one("article")
+                    desc_el = (
+                        soup.select_one("#vacancy-description")
+                        or soup.select_one(".vacancy-description")
+                        or soup.select_one("article")
+                    )
                     if desc_el:
                         full_text = clean_html(str(desc_el), max_len=3500)
                         if len(full_text) > len(vacancy.description):

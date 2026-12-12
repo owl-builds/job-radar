@@ -35,12 +35,21 @@ letter_constraints:
   - "Не выдумывай несуществующий коммерческий опыт"
 
 search:
+  # Основные запросы по названию роли (ищутся в заголовке вакансии)
   queries:
     - "Python разработчик"
     - "AI автоматизация"
     - "Telegram бот"
     - "LLM инженер"
     - "n8n автоматизатор"
+
+  # Полнотекстовые маркеры для HH / HH.kz / Zarplata (ищутся внутри всего описания вакансии)
+  fulltext_queries:
+    - "Cursor"
+    - "Claude"
+    - "n8n"
+    - "AI-assisted"
+    - "вайбкодинг"
 
   tg_keywords:
     - "python"
@@ -78,7 +87,8 @@ search:
     - "холодные звонки"
 
   company_blacklist: []               # Например: ["Кадровое агентство X"]
-  remote_only: true
+  remote_only: true                   # true — только удалёнка; false — удалёнка + города из allowed_office_cities
+  allowed_office_cities: []           # Например: ["Москва"] или ["Новосибирск", "Академгородок"] или ["Алматы"]
   area_ids: []                        # ID регионов HH (например ["113"] — РФ, ["40"] — Казахстан)
   min_salary: 80000                   # Минимальная ЗП (если в вакансии указана сумма — отсеивает ниже порога)
   salary_currency: "RUB"
@@ -120,4 +130,5 @@ sources:
     - "remote_jobs_ru"
 
   telegram_max_per_channel: 8
-  getmatch_pages: 2
+  geekjob_pages: 3
+  getmatch_pages: 3

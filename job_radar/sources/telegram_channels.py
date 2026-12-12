@@ -21,6 +21,25 @@ from job_radar.sources.registry import register_source
 
 logger = logging.getLogger(__name__)
 
+# Анти-маркеры чужих резюме соискателей (отсекаются до AI)
+CANDIDATE_RESUME_MARKERS = (
+    "#резюме",
+    "#ищуработу",
+    "#ищу_работу",
+    "#cv",
+    "ищу работу",
+    "ищу проект",
+    "меня зовут ",
+    "мое портфолио",
+    "мое резюме",
+    "открыт к предложениям",
+    "открыта к предложениям",
+    "рассмотрю предложения",
+    "готов к работе",
+    "looking for a job",
+    "open to work",
+)
+
 
 def _extract_title(text: str) -> str:
     """Берёт первую содержательную строку поста как заголовок вакансии."""
@@ -87,6 +106,8 @@ def parse_telegram_channel_html(
             continue
 
         low = normalize_text(raw_text)
+        if any(rm in low for rm in CANDIDATE_RESUME_MARKERS):
+            continue
         if job_markers and not any(marker in low for marker in job_markers):
             continue
         if not matches_keywords(raw_text, compiled_keywords):

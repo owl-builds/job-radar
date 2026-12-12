@@ -10,6 +10,7 @@ from job_radar.normalization import (
     is_fuzzy_duplicate,
     is_real_company,
     is_too_old,
+    is_wrong_city_office,
     make_fingerprint,
     matches_min_salary,
     normalize_company,
@@ -70,17 +71,33 @@ def test_salary_parsing_and_currency_conversion() -> None:
     assert matches_min_salary(p_empty, min_salary=150000, salary_currency="RUB", rates=rates)
 
 
-def test_extract_contacts_all_sources() -> None:
+def test_extract_contacts_all_sources_and_forms() -> None:
     text = (
-        "Пишите в TG @hr_alice или https://t.me/recruiter_bob, также ждём резюме на jobs@startup.io. "
+        "Пишите в TG @hr_alice или https://t.me/recruiter_bob, также ждём резюме на jobs@startup.io "
+        "или заполните форму https://forms.gle/abc123XYZ. "
         "Наш канал @job_python и бот @my_helper_bot."
     )
     contacts = extract_contacts(text, own_channel="@job_python")
     assert "@hr_alice" in contacts
     assert "@recruiter_bob" in contacts
     assert "jobs@startup.io" in contacts
+    assert "https://forms.gle/abc123XYZ" in contacts
+    # Домен почты @startup не должен превращаться в фейковый Telegram-ник
+    assert "@startup" not in contacts
     assert "@job_python" not in contacts
     assert "@my_helper_bot" not in contacts
+
+
+def test_universal_geo_filter_allowed_cities_and_remote() -> None:
+    long_office = "Требуется разработчик в офис на полный день. " + ("Обязанности и задачи команды. " * 15)
+    # 1. Чужой город без удалёнки — отсекается, если заданы allowed_office_cities
+    assert is_wrong_city_office("Москва", "Python Dev", long_office, allowed_office_cities=["Алматы"])
+    # 2. Разрешённый город — проходит
+    assert not is_wrong_city_office("Алматы", "Python Dev", long_office, allowed_office_cities=["Алматы"])
+    # 3. Удалёнка в любом городе — всегда проходит
+    assert not is_wrong_city_office("Москва", "Python Dev", long_office + " Возможна удалёнка.", allowed_office_cities=["Алматы"])
+    # 4. Если гео-фильтр не настроен (remote_only=False и allowed_office_cities=[]) — ничего не режет
+    assert not is_wrong_city_office("Москва", "Python Dev", long_office, allowed_office_cities=[], remote_only=False)
 
 
 def test_blacklist_and_dates() -> None:

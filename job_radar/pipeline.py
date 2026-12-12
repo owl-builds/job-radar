@@ -22,6 +22,7 @@ from job_radar.normalization import (
     is_fuzzy_duplicate,
     is_real_company,
     is_too_old,
+    is_wrong_city_office,
     make_fingerprint,
     matches_min_salary,
     normalize_company,
@@ -85,7 +86,8 @@ def _passes_static_filters(
     vac: Vacancy,
     profile: ProfileConfig,
     currency_rates: dict[str, float],
-    extra_blacklist: list[str] | None = None,
+    *,
+    check_geo: bool = False,
 ) -> str | None:
     """Проверяет статические фильтры. Возвращает причину отсева или None, если вакансия проходит."""
     search = profile.search
@@ -95,10 +97,7 @@ def _passes_static_filters(
         return "stop_title"
     if has_stop_word(vac.description, search.stop_words_description):
         return "stop_desc"
-    combined_blacklist = (
-        [*search.company_blacklist, *extra_blacklist] if extra_blacklist else search.company_blacklist
-    )
-    if is_blacklisted_company(vac.company, combined_blacklist):
+    if is_blacklisted_company(vac.company, search.company_blacklist):
         return "blacklist"
     if search.min_salary:
         sal_parsed = parse_salary_range(
@@ -110,6 +109,14 @@ def _passes_static_filters(
         )
         if not matches_min_salary(sal_parsed, search.min_salary, search.salary_currency, currency_rates):
             return "salary"
+    if check_geo and is_wrong_city_office(
+        vac.location,
+        vac.title,
+        vac.description,
+        allowed_office_cities=search.allowed_office_cities,
+        remote_only=search.remote_only,
+    ):
+        return "geo"
     return None
 
 
@@ -220,7 +227,6 @@ def run_pipeline(
             )
 
             max_to_analyze = limit if limit is not None else profile.scoring.max_ai_per_run
-            dynamic_blacklist = [b["company_raw"] for b in db.get_blocked_companies(profile.id)]
 
             # 1. Забираем ранее упавшие вакансии (status='ai_error') на повторный анализ
             retry_rows = db.get_retry_candidates(
@@ -272,7 +278,7 @@ def run_pipeline(
                         skip_stats["dup"] += 1
                         continue
 
-                    reason = _passes_static_filters(vac, profile, cfg.currency_rates, dynamic_blacklist)
+                    reason = _passes_static_filters(vac, profile, cfg.currency_rates)
                     if reason:
                         skip_stats[reason] += 1
                         continue
@@ -330,25 +336,32 @@ def run_pipeline(
                             last_error="; ".join(res.errors[:2]),
                         )
 
-                # Повторная проверка фильтров после дозагрузки полного описания и реальной компании/ЗП
+                # Повторная проверка фильтров (включая гео-фильтр по полному описанию) после hydration;
+                # отсеянные сохраняем со status='skipped', чтобы не скачивать их заново на следующем прогоне
                 post_hydrated: list[Vacancy] = []
+                skipped_post = 0
                 for vac in hydrated_list:
-                    if _passes_static_filters(vac, profile, cfg.currency_rates, dynamic_blacklist) is not None:
+                    reason = _passes_static_filters(vac, profile, cfg.currency_rates, check_geo=True)
+                    if reason is not None:
+                        skipped_post += 1
+                        if not dry_run:
+                            db.save_skipped(profile.id, vac.to_dict(), f"Отсеяно до AI ({reason})")
                         continue
                     if is_real_company(vac.company) and db.is_seen(
                         profile.id, vac.source, vac.external_id, vac.title, vac.company
                     ):
                         continue
                     post_hydrated.append(vac)
+                if skipped_post:
+                    logger.info("[%s] Отсеяно после чтения полного текста (гео/ЗП/стоп): %d", profile.id, skipped_post)
                 fresh_to_score = post_hydrated[:slots_for_new]
             else:
                 fresh_to_score = []
 
             to_analyze = (retry_vacancies + fresh_to_score)[:max_to_analyze]
 
-            # 5. 2-фазный батч-скоринг (с Self-Learning якорями из истории лайков/дизлайков)
-            feedback_examples = db.get_feedback_examples(profile.id)
-            scorer = TwoPhaseScorer(router=router, profile=profile, feedback_examples=feedback_examples)
+            # 5. 2-фазный батч-скоринг
+            scorer = TwoPhaseScorer(router=router, profile=profile)
             outcomes = scorer.score_vacancies(to_analyze)
 
             scored_count = 0
@@ -397,12 +410,7 @@ def run_pipeline(
                 chat_id = profile.telegram_chat_id_override.strip() or settings.telegram_chat_id
                 notifier = TelegramNotifier(settings.telegram_bot_token, chat_id)
 
-                if db.get_bot_state("paused", "0") == "1":
-                    logger.info(
-                        "[%s] Рассылка на паузе (/pause) — карточки сохранены в очереди БД до /resume.",
-                        profile.id,
-                    )
-                elif is_quiet_hour(now.hour, cfg.delivery.quiet_hours):
+                if is_quiet_hour(now.hour, cfg.delivery.quiet_hours):
                     logger.info(
                         "[%s] Тихие часы (%s) — карточки накоплены в очереди БД и уйдут позже.",
                         profile.id,

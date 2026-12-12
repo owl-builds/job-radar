@@ -1,4 +1,4 @@
-"""Отказоустойчивая доставка карточек с inline-кнопками и health-алертов в Telegram."""
+"""Отказоустойчивая доставка карточек и health-алертов в Telegram (безопасный HTML + retry 429)."""
 
 from __future__ import annotations
 
@@ -47,30 +47,6 @@ def is_quiet_hour(current_hour: int, quiet_hours: list[int]) -> bool:
     return current_hour >= start or current_hour < end
 
 
-def build_vacancy_keyboard(vacancy_id: int | None, current_stage: str = "new") -> dict[str, Any] | None:
-    """Формирует inline-клавиатуру для карточки вакансии (работает в паре с python main.py --bot)."""
-    if not vacancy_id or int(vacancy_id) <= 0:
-        return None
-    vid = int(vacancy_id)
-    saved_lbl = "⭐ В избранном" if current_stage == "saved" else "⭐ Сохранить"
-    applied_lbl = "✅ Откликнулся ✓" if current_stage == "applied" else "✅ Отклик"
-    hidden_lbl = "👎 Скрыто" if current_stage == "hidden" else "👎 Скрыть"
-    return {
-        "inline_keyboard": [
-            [
-                {"text": saved_lbl, "callback_data": f"stage:saved:{vid}"},
-                {"text": applied_lbl, "callback_data": f"stage:applied:{vid}"},
-                {"text": hidden_lbl, "callback_data": f"stage:hidden:{vid}"},
-            ],
-            [
-                {"text": "🚫 Компания", "callback_data": f"ban:{vid}"},
-                {"text": "✉️ Переписать", "callback_data": f"rewrite:{vid}"},
-                {"text": "🎯 Собес", "callback_data": f"prep:{vid}"},
-            ],
-        ]
-    }
-
-
 def format_vacancy_card(
     idx: int,
     vac: dict[str, Any],
@@ -91,7 +67,7 @@ def format_vacancy_card(
     if not raw_contacts:
         own_ch = source.replace("tg:", "") if source.startswith("tg:") else ""
         found = extract_contacts(str(vac.get("description") or ""), own_channel=own_ch)
-        raw_contacts = " ".join(found)
+        raw_contacts = " | ".join(found)
 
     budgets = [
         (360, 220, 220, 180, 260, 1100),
@@ -132,7 +108,7 @@ def format_vacancy_card(
 
         lines.append("")
         if raw_contacts:
-            lines.append(f"👤 <b>Контакты:</b> {_esc(_trim(raw_contacts, 120))}")
+            lines.append(f"👤 <b>Контакты / форма:</b> {_esc(_trim(raw_contacts, 160))}")
         if url:
             lines.append(f'🔗 <a href="{_esc(url)}">Открыть вакансию</a>')
 
@@ -157,16 +133,14 @@ class TelegramNotifier:
     def is_configured(self) -> bool:
         return bool(self.bot_token and self.chat_id)
 
-    def _send_message(self, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
+    def _send_message(self, text: str) -> bool:
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload: dict[str, Any] = {
+        payload = {
             "chat_id": self.chat_id,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        if reply_markup:
-            payload["reply_markup"] = reply_markup
         for attempt in range(1, 4):
             try:
                 resp = requests.post(url, json=payload, timeout=15)
@@ -214,9 +188,8 @@ class TelegramNotifier:
         queue_total: int,
         cards_to_send: list[dict[str, Any]],
         show_profile_header: bool = False,
-        attach_buttons: bool = True,
     ) -> list[dict[str, Any]]:
-        """Отправляет сводку и отобранные из очереди БД карточки. Возвращает успешно доставленные."""
+        """Отправляет сводку и отобранные из очереди БД карточки. Остаток дошлётся позже без потерь."""
         if not self.is_configured:
             logger.info("Telegram не настроен (нет токена или Chat ID) — пропуск отправки.")
             return []
@@ -226,18 +199,15 @@ class TelegramNotifier:
             return []
 
         hidden_count = max(0, queue_total - len(cards_to_send))
-        title_line = f"📡 <b>AI-Радар ({_esc(profile_name)}): свежий дайджест</b>"
+        title_line = f"📡 <b>AI-Радар ({_esc(profile_name)}): свежий улов</b>"
         summary_text = (
             f"{title_line}\n\n"
-            f"• Собрано с площадок: <b>{total_collected}</b>\n"
+            f"• Проверено с площадок: <b>{total_collected}</b>\n"
             f"• Оценено AI в этом запуске: <b>{new_analyzed}</b>\n"
-            f"• В очереди на доставку: <b>{queue_total}</b>\n"
+            f"• Отправляю сейчас: <b>{len(cards_to_send)}</b>"
         )
         if hidden_count > 0:
-            summary_text += (
-                f"• Показываю топ-<b>{len(cards_to_send)}</b> "
-                f"(ещё {hidden_count} останутся в очереди и придут позже).\n"
-            )
+            summary_text += f"\n• В очереди на следующий выпуск: <b>{hidden_count}</b> (ничего не пропадёт)"
 
         self._send_message(summary_text)
         if self.retry_sleep_scale > 0:
@@ -250,12 +220,7 @@ class TelegramNotifier:
                 vac,
                 profile_name=profile_name if show_profile_header else "",
             )
-            kb = (
-                build_vacancy_keyboard(vac.get("id"), str(vac.get("user_stage") or "new"))
-                if attach_buttons
-                else None
-            )
-            if self._send_message(card, reply_markup=kb):
+            if self._send_message(card):
                 sent_items.append(vac)
             if self.retry_sleep_scale > 0:
                 time.sleep(0.4 * self.retry_sleep_scale)

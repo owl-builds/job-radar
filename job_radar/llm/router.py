@@ -25,6 +25,9 @@ class RouterUsageStats:
     output_tokens: int = 0
 
 
+DEFAULT_GEMINI_FALLBACKS = ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash")
+
+
 class LLMRouter:
     """Управляет цепочкой LLM-провайдеров [primary, *fallbacks] и валидирует JSON через Pydantic."""
 
@@ -35,8 +38,15 @@ class LLMRouter:
 
     @classmethod
     def from_config(cls, config: LLMConfig) -> LLMRouter:
+        configs = [config.primary, *config.fallbacks]
+        # Если основной провайдер — Gemini и явные fallbacks не заданы, добавляем бесплатную цепочку моделей Gemini
+        if config.primary.provider == "gemini" and not config.fallbacks:
+            for fb_model in DEFAULT_GEMINI_FALLBACKS:
+                if fb_model != config.primary.model:
+                    configs.append(config.primary.model_copy(update={"model": fb_model, "max_retries": 2}))
+
         providers: list[BaseLLMProvider] = []
-        for p_cfg in [config.primary, *config.fallbacks]:
+        for p_cfg in configs:
             try:
                 prov = create_provider(p_cfg)
                 if prov is not None:

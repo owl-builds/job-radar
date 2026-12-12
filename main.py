@@ -1,15 +1,13 @@
-"""Точка входа CLI для Universal AI Job Radar v2.
+"""Точка входа CLI для Universal AI Job Radar v2.1.
 
 Примеры запуска:
-  python main.py                                       # Боевой запуск всех активных профилей
-  python main.py --dry-run --no-ai --limit 10          # Быстрая проверка парсеров без LLM и отправки
-  python main.py --dry-run --limit 5                   # Тест с 2-фазным AI-скорингом (в dry_run_*.xlsx)
-  python main.py --profile python_ai_engineer          # Запуск только одного профиля
-  python main.py --bot                                 # Интерактивный Telegram-бот (кнопки, CRM, /run)
-  python main.py --web --port 8080                     # Локальный Web Dashboard (Kanban CRM, аналитика)
-  python main.py --scheduler --interval-min 30         # Автономный фоновый планировщик (удобно для Docker/VPS)
+  python main.py --setup                               # Быстрая пошаговая настройка (.env + config.yaml + профиль)
   python main.py --import-resume cv.pdf --out p.yaml   # Генерация YAML-профиля из PDF/MD/TXT резюме
-  python main.py --check-config --config config.yaml   # Валидация конфигурации (v2 или legacy v1)
+  python main.py --check-config                        # Валидация конфигурации (v2 или legacy v1)
+  python main.py --dry-run --no-ai --limit 10          # Быстрая проверка парсеров без LLM и отправки
+  python main.py --dry-run --limit 6                   # Тест с 2-фазным AI-скорингом (в dry_run_*.xlsx)
+  python main.py                                       # Боевой запуск всех активных профилей
+  python main.py --profile my_track                    # Запуск только одного профиля
   python main.py --retry-errors                        # Повторная оценка только упавших (ai_error)
   python main.py --stats                               # Сводка по БД и здоровью источников
 """
@@ -19,10 +17,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 from pathlib import Path
 
-from job_radar.config_schema import RuntimeSettings, load_runtime_settings
+from job_radar.config_schema import RuntimeSettings, load_runtime_settings, resolve_base_dir
 from job_radar.db import VacancyDB
 from job_radar.llm.copilot import extract_resume_file, generate_profile_from_resume
 from job_radar.llm.router import LLMRouter
@@ -55,33 +52,28 @@ def _print_check_config(settings: RuntimeSettings) -> None:
     for p in cfg.profiles:
         enabled_src = [k for k, v in p.sources.enabled.items() if v]
         print(
-            f"    - [{p.id}] {p.name} | enabled={p.enabled} | queries={len(p.search.queries)} "
+            f"    - [{p.id}] {p.name} | queries={len(p.search.queries)}+{len(p.search.fulltext_queries)}ft "
             f"| min_score={p.scoring.min_score} | batch={p.scoring.batch_size} | sources={', '.join(enabled_src)}"
         )
     print(
         f"  LLM primary: {cfg.llm.primary.provider}:{cfg.llm.primary.model} "
         f"(ключ найден: {'да' if bool(cfg.llm.primary.resolve_api_key()) else 'нет'})"
     )
-    print(f"  LLM fallbacks: {len(cfg.llm.fallbacks)} | активных провайдеров в роутере: {len(router.providers)}")
+    print(f"  Активных провайдеров в роутере (с fallback): {len(router.providers)}")
     print(f"  Telegram настроен: {'да' if bool(settings.telegram_bot_token and settings.telegram_chat_id) else 'нет'}")
     print(f"  Google Sheets настроен: {'да' if bool(settings.google_sheets_id) else 'нет'}")
 
 
 def _print_stats(settings: RuntimeSettings, profile_filter: str | None = None) -> None:
     db = VacancyDB(settings.db_path, settings.config.tz_offset_hours)
-    analytics = db.get_analytics(profile_id=profile_filter)
-    stats = analytics["stats"]
-    stages = analytics["stages"]
+    stats = db.get_stats(profile_id=profile_filter)
     print(f"БД: {settings.db_path}")
     print(
-        f"Всего вакансий: {stats['total']} | Оценено AI: {stats['scored']} (ср. балл: {stats['avg_score']}) | "
-        f"Ошибок AI: {stats['ai_errors']} | В Telegram: {stats['sent_to_telegram']}"
+        f"Всего записей: {stats['total']} | Оценено AI: {stats['scored']} | "
+        f"Ошибок AI: {stats['ai_errors']} | В Telegram: {stats['sent_to_telegram']} | "
+        f"В Sheets: {stats['exported_to_sheets']}"
     )
-    print(
-        f"Воронка CRM: новые={stages['new']} | избранные={stages['saved']} | "
-        f"отклики={stages['applied']} | собесы={stages['interview']} | офферы={stages['offer']}"
-    )
-    rows = analytics["sources"]
+    rows = db.get_source_summary(profile_id=profile_filter)
     if rows:
         print("\nСводка по источникам:")
         print(f"{'Источник':<16} {'Всего':>7} {'Оцен.':>7} {'Ошиб.':>7} {'Ср.балл':>9} {'Макс':>6} {'В TG':>6}")
@@ -91,9 +83,6 @@ def _print_stats(settings: RuntimeSettings, profile_filter: str | None = None) -
                 f"{r['source_group']:<16} {r['total']:>7} {r['scored']:>7} {r['ai_errors']:>7} "
                 f"{avg_s:>9.1f} {r['max_score']:>6} {r['sent_tg']:>6}"
             )
-    if analytics["top_skill_gaps"]:
-        gaps_str = ", ".join(f"{g['skill']} ({g['count']})" for g in analytics["top_skill_gaps"][:8])
-        print(f"\nТоп Skill-Gaps: {gaps_str}")
     for prof in settings.config.profiles:
         if profile_filter and prof.id != profile_filter.lower():
             continue
@@ -115,12 +104,13 @@ def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: P
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(yaml_text, encoding="utf-8")
     print(f"OK: профиль '{profile.name}' ({profile.id}) сохранён в {target}")
-    print("Добавь этот путь в profile_files внутри config.yaml и проверь через: python main.py --check-config")
+    print("Добавь этот путь в profile_files внутри config.yaml и проверь: python main.py --check-config")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Universal AI Job Radar v2")
+    parser = argparse.ArgumentParser(description="Universal AI Job Radar v2.1")
+    parser.add_argument("--setup", action="store_true", help="Интерактивный мастер быстрой настройки (.env + config.yaml + профиль)")
     parser.add_argument("--config", type=Path, default=None, help="Путь к YAML-файлу конфигурации")
     parser.add_argument("--profile", type=str, default=None, help="Запустить только указанный ID профиля")
     parser.add_argument("--dry-run", action="store_true", help="Тестовый запуск без записи в БД, Telegram и Sheets")
@@ -128,18 +118,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-ai", action="store_true", help="Отключить запросы к LLM (проверить только парсеры)")
     parser.add_argument("--retry-errors", action="store_true", help="Переанализировать только вакансии со status='ai_error'")
     parser.add_argument("--check-config", action="store_true", help="Проверить корректность конфига и выйти")
-    parser.add_argument("--stats", action="store_true", help="Показать статистику БД, CRM и здоровье источников")
-    parser.add_argument("--bot", action="store_true", help="Запустить интерактивный Telegram-бот (long-polling)")
-    parser.add_argument("--web", action="store_true", help="Запустить локальный Web Dashboard (FastAPI)")
-    parser.add_argument("--host", type=str, default="127.0.0.1", help="Хост для --web (по умолчанию 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8080, help="Порт для --web (по умолчанию 8080)")
-    parser.add_argument("--scheduler", action="store_true", help="Запустить автономный фоновый цикл сбора по таймеру")
-    parser.add_argument("--interval-min", type=int, default=30, help="Интервал между прогонами в минутах для --scheduler")
+    parser.add_argument("--stats", action="store_true", help="Показать статистику БД и здоровье источников")
     parser.add_argument("--import-resume", type=Path, default=None, help="Путь к резюме (.pdf/.md/.txt) для генерации профиля")
     parser.add_argument("--out", type=Path, default=None, help="Куда сохранить YAML при --import-resume")
     parser.add_argument("--lang", type=str, default="ru", choices=["ru", "en"], help="Язык профиля при --import-resume")
     parser.add_argument("--verbose", action="store_true", help="Подробное логирование (DEBUG)")
     args = parser.parse_args(argv)
+
+    if args.setup:
+        from job_radar.setup_wizard import run_setup_wizard
+
+        return run_setup_wizard(resolve_base_dir())
 
     try:
         settings = load_runtime_settings(config_path=args.config)
@@ -159,43 +148,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.import_resume is not None:
         return _run_import_resume(settings, args.import_resume, args.out, args.lang)
-
-    if args.bot:
-        from job_radar.bot import InteractiveTelegramBot
-
-        InteractiveTelegramBot(settings).run_forever()
-        return 0
-
-    if args.web:
-        from job_radar.web.app import run_web_server
-
-        run_web_server(settings, host=args.host, port=args.port)
-        return 0
-
-    if args.scheduler:
-        interval_sec = max(60, int(args.interval_min) * 60)
-        log = logging.getLogger("scheduler")
-        log.info("Фоновый планировщик запущен (интервал: %d мин). Ctrl+C для остановки.", args.interval_min)
-        while True:
-            try:
-                run_pipeline(
-                    settings,
-                    profile_filter=args.profile,
-                    dry_run=args.dry_run,
-                    limit=args.limit,
-                    no_ai=args.no_ai,
-                )
-            except KeyboardInterrupt:
-                log.info("Планировщик остановлен по Ctrl+C.")
-                break
-            except Exception as exc:
-                log.error("Ошибка очередного прогона планировщика: %s", exc)
-            try:
-                time.sleep(interval_sec)
-            except KeyboardInterrupt:
-                log.info("Планировщик остановлен по Ctrl+C.")
-                break
-        return 0
 
     run_pipeline(
         settings,

@@ -61,8 +61,54 @@ _CURRENCY_ALIASES: dict[str, str] = {
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,10}\b")
 _TG_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z][A-Za-z0-9_]{3,31})\b")
-_TG_URL_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})(?!/)", re.IGNORECASE)
-_TG_RESERVED = {"joinchat", "addstickers", "share", "proxy", "socks", "iv", "s"}
+_TG_URL_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})(?![/\dA-Za-z_])", re.IGNORECASE)
+_FORM_URL_RE = re.compile(r"(https?://(?:forms\.gle|docs\.google\.com/forms|forms\.yandex\.[a-z]+)/[^\s|<>\"]+)", re.IGNORECASE)
+_TG_RESERVED = {"joinchat", "addstickers", "addlist", "share", "proxy", "socks", "iv", "s", "login", "contact"}
+
+REMOTE_MARKERS = (
+    "удален",
+    "remote",
+    "из дома",
+    "из любой точки",
+    "дистанцион",
+    "work from home",
+    "wfh",
+)
+
+KNOWN_OFFICE_CITIES = (
+    "москва",
+    "санкт-петербург",
+    "петербург",
+    "спб",
+    "новосибирск",
+    "екатеринбург",
+    "казань",
+    "нижний новгород",
+    "краснодар",
+    "самара",
+    "ростов",
+    "воронеж",
+    "пермь",
+    "уфа",
+    "челябинск",
+    "красноярск",
+    "омск",
+    "томск",
+    "барнаул",
+    "тюмень",
+    "владивосток",
+    "хабаровск",
+    "сочи",
+    "калининград",
+    "минск",
+    "алматы",
+    "астана",
+    "ташкент",
+    "бишкек",
+    "усть-каменогорск",
+    "караганда",
+    "шымкент",
+)
 
 
 @dataclass
@@ -268,7 +314,7 @@ def matches_min_salary(
 
 
 def extract_contacts(text: str, own_channel: str = "") -> list[str]:
-    """Извлекает контакты (@username, t.me/..., email) из текста любой вакансии."""
+    """Извлекает контакты (@username, t.me/..., email, Google/Yandex Forms) из текста любой вакансии."""
     if not text:
         return []
     own = own_channel.lstrip("@").lower()
@@ -281,25 +327,79 @@ def extract_contacts(text: str, own_channel: str = "") -> list[str]:
             seen.add(key)
             contacts.append(item)
 
-    for handle in _TG_HANDLE_RE.findall(text):
+    # 1. Сначала вырезаем email-адреса, чтобы домен почты (hr@company.ru) не стал фейковым @company
+    emails = _EMAIL_RE.findall(text)
+    text_no_emails = _EMAIL_RE.sub(" ", text)
+
+    # 2. Прямые @username и ссылки t.me/username
+    for handle in _TG_HANDLE_RE.findall(text_no_emails):
         low = handle.lower()
         if low == own or low.endswith("bot") or low in _TG_RESERVED:
             continue
         _add(f"@{handle}")
 
-    for handle in _TG_URL_RE.findall(text):
+    for handle in _TG_URL_RE.findall(text_no_emails):
         low = handle.lower()
         if low == own or low.endswith("bot") or low in _TG_RESERVED:
             continue
         _add(f"@{handle}")
 
-    for email in _EMAIL_RE.findall(text):
+    # 3. Email-адреса
+    for email in emails:
         low = email.lower()
-        if low.endswith((".png", ".jpg", ".svg", "example.com")):
+        if low.endswith((".png", ".jpg", ".svg", ".webp")) or "noreply" in low or "example." in low:
             continue
         _add(email)
 
+    # 4. Внешние формы отклика (Google Forms / Yandex Forms)
+    for form_url in _FORM_URL_RE.findall(text):
+        _add(form_url.rstrip(".,);"))
+
     return contacts[:4]
+
+
+def is_wrong_city_office(
+    location: str,
+    title: str,
+    description: str,
+    *,
+    allowed_office_cities: Sequence[str] = (),
+    remote_only: bool = False,
+) -> bool:
+    """Универсальный гео-фильтр: отсекает вакансии с офисом в неподходящем городе без удалёнки.
+
+    Срабатывает только если задан `remote_only=True` или указан список `allowed_office_cities`.
+    """
+    if not remote_only and not allowed_office_cities:
+        return False
+
+    loc_norm = normalize_text(location)
+    full_norm = normalize_text(f"{location} {title} {description}")
+
+    # Удалёнка подходит из любого города и страны
+    if any(m in full_norm for m in REMOTE_MARKERS):
+        return False
+
+    # Если разрешён офис/гибрид в одном из указанных пользователем городов — подходит
+    allowed_norm = [normalize_text(c).strip() for c in allowed_office_cities if c and c.strip()]
+    if allowed_norm and any(city in full_norm for city in allowed_norm):
+        return False
+
+    has_enough_context = (
+        len(description or "") >= 250
+        or "офис" in full_norm
+        or "на месте работодателя" in full_norm
+        or "on-site" in full_norm
+        or "onsite" in full_norm
+    )
+    if not has_enough_context:
+        return False
+
+    if remote_only:
+        return True
+
+    # Если указан чужой город в локации (не из allowed_office_cities) и нет удалёнки
+    return any(city in loc_norm for city in KNOWN_OFFICE_CITIES)
 
 
 def parse_published_at(raw: str) -> datetime | None:
