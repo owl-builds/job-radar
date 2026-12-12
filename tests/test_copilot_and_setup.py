@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from job_radar.config_schema import LLMProviderConfig, load_runtime_settings
-from job_radar.gui_setup import GuiFormState, load_gui_state, save_gui_state
+from job_radar.gui_setup import GuiFormState, create_setup_server, load_gui_state, save_gui_state
 from job_radar.llm.copilot import extract_resume_bytes, generate_profile_from_resume
 from job_radar.llm.providers import BaseLLMProvider, LLMCallResult
 from job_radar.llm.router import LLMRouter
@@ -152,3 +155,33 @@ def test_gui_state_save_and_reload_roundtrip(tmp_path: Path) -> None:
     assert reloaded.allowed_office_cities == ["Усть-Каменогорск", "Алматы"]
     assert reloaded.min_salary == 100000
     assert reloaded.min_score == 62
+
+
+def test_gui_http_server_get_and_save(tmp_path: Path) -> None:
+    src_cfg = Path(__file__).resolve().parent.parent / "config.example.yaml"
+    (tmp_path / "config.example.yaml").write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+
+    srv = create_setup_server(tmp_path, port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        r_html = requests.get(base + "/", timeout=5)
+        assert r_html.status_code == 200
+        assert "Universal AI Job Radar" in r_html.text
+
+        r_state = requests.get(base + "/api/state", timeout=5)
+        assert r_state.status_code == 200
+        st = r_state.json()["state"]
+        st["api_key"] = "AQ_http_test"
+        st["profile_id"] = "gui_test"
+        st["queries"] = "Python разработчик, n8n"
+
+        r_save = requests.post(base + "/api/save", json=st, timeout=5)
+        assert r_save.status_code == 200 and r_save.json()["ok"] is True
+        assert (tmp_path / ".env").exists()
+        assert (tmp_path / "profiles" / "gui_test.local.yaml").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()

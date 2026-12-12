@@ -1,20 +1,23 @@
-"""Единое GUI-окно настройки и запуска Universal AI Job Radar (на встроенном tkinter/ttk, 0 доп. зависимостей).
+"""Локальный GUI-мастер настройки и запуска на встроенном http.server (0 доп. зависимостей).
 
-Позволяет в одном окне:
-- загрузить, просмотреть и отредактировать .env, config.yaml и профиль;
-- автоматически определить TELEGRAM_CHAT_ID и локальный часовой пояс;
-- загрузить резюме (.pdf/.md/.txt) через Проводник и заполнить форму через AI;
-- сохранить настройки, выполнить тестовый прогон (--dry-run) или боевой запуск с живым логом.
+Открывает лёгкую плавную страницу в браузере на http://127.0.0.1:<свободный_порт>:
+- автозагрузка и редактирование текущих .env, config.yaml и профиля;
+- автоподстановка gemini-3.5-flash-lite, часового пояса и кнопка «Определить Chat ID сам»;
+- загрузка резюме (.pdf/.md/.txt) с автозаполнением формы через AI;
+- сохранение, тестовый прогон (dry-run) и боевой запуск с живым логом.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
-import queue
 import threading
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +32,7 @@ from job_radar.config_schema import (
     SourcesConfig,
     load_runtime_settings,
 )
-from job_radar.llm.copilot import extract_resume_file, generate_profile_from_resume
+from job_radar.llm.copilot import extract_resume_bytes, generate_profile_from_resume
 from job_radar.llm.router import LLMRouter
 from job_radar.pipeline import run_pipeline
 from job_radar.setup_wizard import (
@@ -94,7 +97,9 @@ class GuiFormState:
     queries: list[str] = field(default_factory=lambda: ["Python разработчик", "AI автоматизация", "Telegram бот"])
     fulltext_queries: list[str] = field(default_factory=lambda: ["Cursor", "Claude", "n8n"])
     tg_keywords: list[str] = field(default_factory=lambda: ["python", "ai", "llm", "telegram", "n8n", "бот"])
-    stop_words_title: list[str] = field(default_factory=lambda: ["senior", "head of", "1с", "java ", "c++", "ios", "android"])
+    stop_words_title: list[str] = field(
+        default_factory=lambda: ["senior", "head of", "1с", "java ", "c++", "ios", "android"]
+    )
     remote_only: bool = True
     allowed_office_cities: list[str] = field(default_factory=list)
     min_salary: int | None = 80000
@@ -119,12 +124,12 @@ class GuiFormState:
     telegram_channels: list[str] = field(default_factory=lambda: list(DEFAULT_TG_CHANNELS))
 
 
-def _csv_to_list(raw: str) -> list[str]:
-    return [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
-
-
-def _list_to_csv(items: list[str]) -> str:
-    return ", ".join(items)
+def _to_str_list(val: Any) -> list[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        return [x.strip() for x in val.replace("\n", ",").split(",") if x.strip()]
+    return []
 
 
 def _guess_provider_label(provider: str, base_url: str) -> str:
@@ -138,7 +143,7 @@ def _guess_provider_label(provider: str, base_url: str) -> str:
 
 
 def load_gui_state(base_dir: Path) -> GuiFormState:
-    """Загружает текущие .env и config.yaml/профиль в структуру GuiFormState (для редактирования)."""
+    """Загружает текущие .env и config.yaml/профиль в GuiFormState."""
     state = GuiFormState()
     env_path = base_dir / ".env"
     env_vals: dict[str, str] = {}
@@ -194,8 +199,53 @@ def load_gui_state(base_dir: Path) -> GuiFormState:
     return state
 
 
+def state_from_dict(data: dict[str, Any]) -> GuiFormState:
+    min_sal_raw = data.get("min_salary")
+    min_sal: int | None = None
+    if min_sal_raw is not None and str(min_sal_raw).strip().isdigit():
+        min_sal = int(str(min_sal_raw).strip())
+
+    tz_raw = str(data.get("tz_offset_hours", detect_local_tz_offset())).strip()
+    tz_val = int(tz_raw) if tz_raw.lstrip("-").isdigit() else detect_local_tz_offset()
+
+    min_sc_raw = str(data.get("min_score", 60)).strip()
+    max_ai_raw = str(data.get("max_ai_per_run", 36)).strip()
+
+    enabled_in = data.get("enabled_sources") or {}
+    enabled_clean = {k: bool(enabled_in.get(k, False)) for k, _ in ALL_SOURCES}
+
+    return GuiFormState(
+        provider_label=str(data.get("provider_label") or "Google Gemini (бесплатно)"),
+        api_key=str(data.get("api_key") or "").strip(),
+        model=str(data.get("model") or DEFAULT_GEMINI_MODEL).strip(),
+        base_url=str(data.get("base_url") or "").strip(),
+        telegram_bot_token=str(data.get("telegram_bot_token") or "").strip(),
+        telegram_chat_id=str(data.get("telegram_chat_id") or "").strip(),
+        tz_offset_hours=tz_val,
+        profile_id=str(data.get("profile_id") or "my_track").strip(),
+        profile_name=str(data.get("profile_name") or "My Profile").strip(),
+        language="en" if str(data.get("language") or "ru") == "en" else "ru",
+        bio=str(data.get("bio") or "").strip(),
+        must_have=_to_str_list(data.get("must_have")),
+        nice_to_have=_to_str_list(data.get("nice_to_have")),
+        deal_breakers=_to_str_list(data.get("deal_breakers")),
+        queries=_to_str_list(data.get("queries")),
+        fulltext_queries=_to_str_list(data.get("fulltext_queries")),
+        tg_keywords=_to_str_list(data.get("tg_keywords")),
+        stop_words_title=_to_str_list(data.get("stop_words_title")),
+        remote_only=bool(data.get("remote_only", True)),
+        allowed_office_cities=_to_str_list(data.get("allowed_office_cities")),
+        min_salary=min_sal,
+        salary_currency=str(data.get("salary_currency") or "RUB").strip().upper(),
+        min_score=int(min_sc_raw) if min_sc_raw.isdigit() else 60,
+        max_ai_per_run=int(max_ai_raw) if max_ai_raw.isdigit() else 36,
+        enabled_sources=enabled_clean,
+        telegram_channels=_to_str_list(data.get("telegram_channels")) or list(DEFAULT_TG_CHANNELS),
+    )
+
+
 def save_gui_state(base_dir: Path, state: GuiFormState) -> tuple[Path, Path, Path]:
-    """Сохраняет .env, profiles/<id>.local.yaml и config.yaml, обновляет os.environ и валидирует через Pydantic."""
+    """Сохраняет .env, profiles/<id>.local.yaml и config.yaml, обновляет os.environ и валидирует."""
     prov_type, _, default_model = PROVIDER_PRESETS.get(
         state.provider_label, ("openai_compatible", "", "")
     )
@@ -223,10 +273,7 @@ def save_gui_state(base_dir: Path, state: GuiFormState) -> tuple[Path, Path, Pat
     env_map["TELEGRAM_CHAT_ID"] = state.telegram_chat_id.strip()
     env_map["TZ_OFFSET_HOURS"] = str(int(state.tz_offset_hours))
 
-    env_lines = [f"{k}={v}" for k, v in env_map.items()]
-    env_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
-
-    # Обновляем текущее окружение процесса, чтобы запуски из GUI сразу видели новые ключи
+    env_path.write_text("\n".join(f"{k}={v}" for k, v in env_map.items()) + "\n", encoding="utf-8")
     for k, v in env_map.items():
         os.environ[k] = v
 
@@ -284,440 +331,633 @@ def save_gui_state(base_dir: Path, state: GuiFormState) -> tuple[Path, Path, Pat
 
     cfg_path = base_dir / "config.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg_raw, allow_unicode=True, sort_keys=False, width=110), encoding="utf-8")
-
-    # Проверяем валидность сохранённой связки
     load_runtime_settings(config_path=cfg_path, base_dir=base_dir, env_file=env_path)
     return env_path, cfg_path, prof_path
 
 
-class _QueueLogHandler(logging.Handler):
-    def __init__(self, log_queue: queue.Queue[str]) -> None:
+class _ListLogHandler(logging.Handler):
+    def __init__(self, target: list[str], lock: threading.Lock) -> None:
         super().__init__()
-        self._q = log_queue
+        self._target = target
+        self._lock = lock
 
     def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self._q.put_nowait(self.format(record))
-        except Exception:
-            pass
+        msg = self.format(record)
+        with self._lock:
+            self._target.append(msg)
+            if len(self._target) > 400:
+                del self._target[:100]
+
+
+_HTML_PAGE = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Universal AI Job Radar v2.2 — Настройка и запуск</title>
+<style>
+  :root {
+    --bg: #0f131a; --card: #161c26; --card2: #1d2532; --border: #2a3446;
+    --text: #e6edf3; --muted: #8b98a9; --accent: #3b82f6; --green: #22c55e; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 960px; margin: 24px auto; padding: 0 18px 40px; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 20px; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: #1e3a5f; color: #7cc0ff; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .tab { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13.5px; }
+  .tab.active { background: var(--card2); color: var(--text); border-color: var(--border); }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .panel h2 { margin: 0 0 12px; font-size: 14.5px; color: #b9c7da; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .full { grid-column: 1 / -1; }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+  input[type="text"], input[type="password"], input[type="number"], select, textarea {
+    width: 100%; background: #0c1016; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13.5px; font-family: inherit;
+  }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > *:first-child { flex: 1; }
+  button {
+    background: var(--card2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: #60a5fa; color: #fff; }
+  button.primary:hover { background: #2563eb; }
+  button.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.danger { color: #fca5a5; border-color: #5c2828; }
+  button:disabled { opacity: 0.55; cursor: wait; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  .chk { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text); cursor: pointer; margin: 0; }
+  .chk input { width: auto; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+  .log {
+    background: #090c10; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    height: 190px; overflow-y: auto; font-family: Consolas, ui-monospace, monospace; font-size: 12.5px;
+    white-space: pre-wrap; color: #cbd5e1;
+  }
+  .hidden { display: none !important; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  a { color: #60a5fa; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .toast { position: fixed; right: 18px; bottom: 18px; background: #1e293b; border: 1px solid var(--accent); padding: 10px 16px; border-radius: 10px; font-size: 13.5px; z-index: 50; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <h1>📡 Universal AI Job Radar</h1>
+      <span class="pill">v2.2 Локальная настройка</span>
+    </div>
+    <button class="danger" onclick="shutdownApp()">Закрыть сервер</button>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-t="conn">1. Ключи (LLM и Telegram)</button>
+    <button class="tab" data-t="prof">2. Профиль и фильтры</button>
+    <button class="tab" data-t="src">3. Источники и каналы</button>
+  </div>
+
+  <!-- Вкладка 1 -->
+  <section id="t-conn">
+    <div class="panel">
+      <h2>Нейросеть (LLM)</h2>
+      <div class="grid">
+        <div>
+          <label>Провайдер</label>
+          <select id="provider_label"></select>
+        </div>
+        <div>
+          <label>Модель (для Gemini стоит авто-fallback)</label>
+          <input id="model" type="text" />
+        </div>
+        <div class="full">
+          <label>API-ключ (<a href="https://aistudio.google.com/apikey" target="_blank">получить бесплатный ключ Google AI Studio ↗</a>)</label>
+          <div class="row">
+            <input id="api_key" type="password" placeholder="Вставь API-ключ..." />
+            <button type="button" onclick="toggleKey()">Показать</button>
+          </div>
+        </div>
+        <div class="full hidden" id="base_url_wrap">
+          <label>Base URL (OpenAI-compatible)</label>
+          <input id="base_url" type="text" placeholder="https://openrouter.ai/api/v1" />
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Telegram-доставка (можно оставить пустым, если нужен только Excel)</h2>
+      <div class="grid">
+        <div class="full">
+          <label>Bot Token (создаётся у <a href="https://t.me/BotFather" target="_blank">@BotFather ↗</a> командой /newbot)</label>
+          <input id="telegram_bot_token" type="text" placeholder="123456789:AAH..." />
+        </div>
+        <div>
+          <label>Chat ID</label>
+          <div class="row">
+            <input id="telegram_chat_id" type="text" placeholder="Определится автоматически ->" />
+            <button type="button" id="detectBtn" onclick="detectChatId()">Определить сам</button>
+          </div>
+          <div class="hint">Нажми /start в своём боте, затем жми «Определить сам» — придёт тестовое сообщение.</div>
+        </div>
+        <div>
+          <label>Часовой пояс (UTC, определён по ПК)</label>
+          <input id="tz_offset_hours" type="number" min="-12" max="14" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Вкладка 2 -->
+  <section id="t-prof" class="hidden">
+    <div class="panel">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <h2 style="margin:0;">Автозаполнение из резюме</h2>
+        <div class="row" style="flex:0 1 auto;">
+          <input id="resumeFile" type="file" accept=".pdf,.md,.txt" style="width:auto;" />
+          <button type="button" class="primary" id="importBtn" onclick="importResume()">✨ Разобрать резюме через AI</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div>
+          <label>Название трека</label>
+          <input id="profile_name" type="text" />
+        </div>
+        <div class="grid" style="grid-template-columns:2fr 1fr;gap:8px;">
+          <div>
+            <label>ID профиля (латиница)</label>
+            <input id="profile_id" type="text" />
+          </div>
+          <div>
+            <label>Язык</label>
+            <select id="language"><option value="ru">ru</option><option value="en">en</option></select>
+          </div>
+        </div>
+        <div class="full">
+          <label>О себе (опыт, стек, достижения — на это опирается AI при оценке и письмах)</label>
+          <textarea id="bio" rows="4"></textarea>
+        </div>
+        <div class="full">
+          <label>Поисковые запросы по заголовкам (через запятую)</label>
+          <input id="queries" type="text" />
+        </div>
+        <div class="full">
+          <label>Маркеры для поиска по всему описанию на HH / Zarplata (через запятую)</label>
+          <input id="fulltext_queries" type="text" />
+        </div>
+        <div class="full">
+          <label>Стоп-слова в заголовке (через запятую)</label>
+          <input id="stop_words_title" type="text" />
+        </div>
+        <div>
+          <label class="chk" style="margin-top:20px;"><input id="remote_only" type="checkbox" /> Только удалённая работа</label>
+        </div>
+        <div>
+          <label>Свои города для офиса/гибрида (если удалёнка выкл., через запятую)</label>
+          <input id="allowed_office_cities" type="text" placeholder="Например: Алматы, Астана" />
+        </div>
+        <div class="grid" style="grid-template-columns:2fr 1fr;gap:8px;">
+          <div>
+            <label>Минимальная зарплата</label>
+            <input id="min_salary" type="number" min="0" placeholder="пусто = без фильтра" />
+          </div>
+          <div>
+            <label>Валюта</label>
+            <select id="salary_currency"><option value="RUB">RUB</option><option value="KZT">KZT</option><option value="USD">USD</option><option value="EUR">EUR</option></select>
+          </div>
+        </div>
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label>Мин. балл AI (0–100)</label>
+            <input id="min_score" type="number" min="0" max="100" />
+          </div>
+          <div>
+            <label>Лимит AI за запуск</label>
+            <input id="max_ai_per_run" type="number" min="1" max="200" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Вкладка 3 -->
+  <section id="t-src" class="hidden">
+    <div class="panel">
+      <h2>Включённые площадки (11 источников)</h2>
+      <div id="sourcesChecks" class="checks"></div>
+    </div>
+    <div class="panel">
+      <h2>Открытые Telegram-каналы (через запятую, без @)</h2>
+      <textarea id="telegram_channels" rows="4"></textarea>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button class="primary" onclick="saveSettings(true)">💾 Сохранить настройки</button>
+    <button id="dryBtn" onclick="runRadar(true, 5)">🧪 Тест (5 вакансий, dry-run)</button>
+    <button class="success" id="runBtn" onclick="runRadar(false, null)">🚀 Запустить радар сейчас</button>
+  </div>
+
+  <div id="logBox" class="log">Готово к работе. Заполни вкладки 1–3 (или загрузи резюме на вкладке 2) и нажми «Сохранить настройки».</div>
+</div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+let PRESETS = {};
+let SOURCES = [];
+let extraLists = { must_have: [], nice_to_have: [], deal_breakers: [], tg_keywords: [] };
+let lastLogCount = 0;
+
+const $ = (id) => document.getElementById(id);
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
+  clearTimeout(window._tt); window._tt = setTimeout(() => t.classList.add("hidden"), 3500);
+}
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  ["conn", "prof", "src"].forEach(t => $(`t-${t}`).classList.toggle("hidden", t !== b.dataset.t));
+}));
+
+function toggleKey() {
+  const el = $("api_key");
+  el.type = el.type === "password" ? "text" : "password";
+}
+
+function syncProviderUI(applyPreset) {
+  const lbl = $("provider_label").value;
+  const p = PRESETS[lbl] || ["openai_compatible", "", ""];
+  $("base_url_wrap").classList.toggle("hidden", p[0] === "gemini");
+  if (applyPreset) {
+    if (p[2]) $("model").value = p[2];
+    $("base_url").value = p[1] || "";
+  }
+}
+
+function fillForm(s) {
+  $("provider_label").value = s.provider_label;
+  $("api_key").value = s.api_key || "";
+  $("model").value = s.model || "";
+  $("base_url").value = s.base_url || "";
+  $("telegram_bot_token").value = s.telegram_bot_token || "";
+  $("telegram_chat_id").value = s.telegram_chat_id || "";
+  $("tz_offset_hours").value = s.tz_offset_hours ?? 3;
+  $("profile_id").value = s.profile_id || "my_track";
+  $("profile_name").value = s.profile_name || "";
+  $("language").value = s.language || "ru";
+  $("bio").value = s.bio || "";
+  $("queries").value = (s.queries || []).join(", ");
+  $("fulltext_queries").value = (s.fulltext_queries || []).join(", ");
+  $("stop_words_title").value = (s.stop_words_title || []).join(", ");
+  $("remote_only").checked = Boolean(s.remote_only);
+  $("allowed_office_cities").value = (s.allowed_office_cities || []).join(", ");
+  $("min_salary").value = s.min_salary ?? "";
+  $("salary_currency").value = s.salary_currency || "RUB";
+  $("min_score").value = s.min_score ?? 60;
+  $("max_ai_per_run").value = s.max_ai_per_run ?? 36;
+  $("telegram_channels").value = (s.telegram_channels || []).join(", ");
+  extraLists = {
+    must_have: s.must_have || [],
+    nice_to_have: s.nice_to_have || [],
+    deal_breakers: s.deal_breakers || [],
+    tg_keywords: s.tg_keywords || [],
+  };
+  for (const [key] of SOURCES) {
+    const cb = $(`src_${key}`);
+    if (cb) cb.checked = Boolean((s.enabled_sources || {})[key]);
+  }
+  syncProviderUI(false);
+}
+
+function readForm() {
+  const enabled_sources = {};
+  for (const [key] of SOURCES) enabled_sources[key] = Boolean($(`src_${key}`)?.checked);
+  return {
+    provider_label: $("provider_label").value,
+    api_key: $("api_key").value,
+    model: $("model").value,
+    base_url: $("base_url").value,
+    telegram_bot_token: $("telegram_bot_token").value,
+    telegram_chat_id: $("telegram_chat_id").value,
+    tz_offset_hours: $("tz_offset_hours").value,
+    profile_id: $("profile_id").value,
+    profile_name: $("profile_name").value,
+    language: $("language").value,
+    bio: $("bio").value,
+    queries: $("queries").value,
+    fulltext_queries: $("fulltext_queries").value,
+    stop_words_title: $("stop_words_title").value,
+    remote_only: $("remote_only").checked,
+    allowed_office_cities: $("allowed_office_cities").value,
+    min_salary: $("min_salary").value,
+    salary_currency: $("salary_currency").value,
+    min_score: $("min_score").value,
+    max_ai_per_run: $("max_ai_per_run").value,
+    telegram_channels: $("telegram_channels").value,
+    enabled_sources,
+    ...extraLists,
+  };
+}
+
+async function saveSettings(notify = true) {
+  try {
+    const res = await postJson("/api/save", readForm());
+    if (notify) toast("Настройки сохранены (.env + config.yaml + профиль)!");
+    return res;
+  } catch (e) { toast("Ошибка: " + e.message); return null; }
+}
+
+async function detectChatId() {
+  const token = $("telegram_bot_token").value.trim();
+  if (!token) { toast("Сначала вставь Bot Token от @BotFather"); return; }
+  $("detectBtn").disabled = true;
+  try {
+    const res = await postJson("/api/detect-chat", { token });
+    if (res.chat_id) {
+      $("telegram_chat_id").value = res.chat_id;
+      toast(`Chat ID найден: ${res.chat_id}! Отправлено тестовое сообщение.`);
+    } else {
+      toast(res.message || "Нажми /start в своём боте и повтори.");
+      if (res.bot_url) window.open(res.bot_url, "_blank");
+    }
+  } catch (e) { toast("Ошибка: " + e.message); }
+  finally { $("detectBtn").disabled = false; }
+}
+
+async function importResume() {
+  const f = $("resumeFile").files[0];
+  if (!f) { toast("Сначала выбери файл резюме (.pdf/.md/.txt)"); return; }
+  const saved = await saveSettings(false);
+  if (!saved) return;
+  $("importBtn").disabled = true;
+  toast("Анализирую резюме через AI (3–5 сек)...");
+  try {
+    const buf = await f.arrayBuffer();
+    let bin = "";
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const res = await postJson("/api/import-resume", {
+      filename: f.name,
+      content_b64: btoa(bin),
+      language: $("language").value,
+    });
+    const p = res.profile;
+    $("profile_id").value = p.id;
+    $("profile_name").value = p.name;
+    $("language").value = p.language;
+    $("bio").value = p.bio;
+    $("queries").value = (p.search.queries || []).join(", ");
+    $("stop_words_title").value = (p.search.stop_words_title || []).join(", ");
+    $("remote_only").checked = Boolean(p.search.remote_only);
+    $("min_salary").value = p.search.min_salary ?? "";
+    $("salary_currency").value = p.search.salary_currency || "RUB";
+    extraLists = {
+      must_have: p.must_have || [],
+      nice_to_have: p.nice_to_have || [],
+      deal_breakers: p.deal_breakers || [],
+      tg_keywords: p.search.tg_keywords || [],
+    };
+    toast(`Профиль «${p.name}» заполнен! Проверь поля и нажми «Сохранить».`);
+  } catch (e) { toast("Ошибка: " + e.message); }
+  finally { $("importBtn").disabled = false; }
+}
+
+async function runRadar(dryRun, limit) {
+  const saved = await saveSettings(false);
+  if (!saved) return;
+  try {
+    const res = await postJson("/api/run", { dry_run: dryRun, limit });
+    toast(res.message);
+  } catch (e) { toast("Ошибка: " + e.message); }
+}
+
+async function shutdownApp() {
+  await postJson("/api/shutdown", {}).catch(() => {});
+  toast("Сервер остановлен. Можно закрыть вкладку.");
+}
+
+async function pollLogs() {
+  try {
+    const r = await fetch("/api/logs");
+    const d = await r.json();
+    $("dryBtn").disabled = d.running;
+    $("runBtn").disabled = d.running;
+    if (d.logs.length !== lastLogCount) {
+      lastLogCount = d.logs.length;
+      const box = $("logBox");
+      box.textContent = d.logs.join("\n") || box.textContent;
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (_) {}
+}
+
+async function init() {
+  const r = await fetch("/api/state");
+  const d = await r.json();
+  PRESETS = d.presets;
+  SOURCES = d.sources;
+  $("provider_label").innerHTML = Object.keys(PRESETS).map(k => `<option value="${k}">${k}</option>`).join("");
+  $("provider_label").addEventListener("change", () => syncProviderUI(true));
+  $("sourcesChecks").innerHTML = SOURCES.map(([k, title]) => `<label class="chk"><input type="checkbox" id="src_${k}" /> ${title}</label>`).join("");
+  fillForm(d.state);
+  setInterval(pollLogs, 1200);
+}
+init();
+</script>
+</body>
+</html>
+"""
+
+
+def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
+    """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для GUI-настройки и запуска."""
+    logs: list[str] = ["Готово к работе. Заполни вкладки 1–3 (или загрузи резюме) и нажми «Сохранить настройки»."]
+    log_lock = threading.Lock()
+    run_state = {"running": False}
+    server_ref: dict[str, ThreadingHTTPServer | None] = {"srv": None}
+
+    def _append_log(msg: str) -> None:
+        with log_lock:
+            logs.append(msg)
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            if self.path in ("/", "/index.html"):
+                raw = _HTML_PAGE.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if self.path == "/api/state":
+                st = load_gui_state(base_dir)
+                self._send_json(
+                    {
+                        "state": asdict(st),
+                        "presets": {k: list(v) for k, v in PROVIDER_PRESETS.items()},
+                        "sources": [list(pair) for pair in ALL_SOURCES],
+                    }
+                )
+                return
+
+            if self.path == "/api/logs":
+                with log_lock:
+                    snapshot = list(logs)
+                self._send_json({"running": run_state["running"], "logs": snapshot})
+                return
+
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json({"error": f"Некорректный JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if self.path == "/api/save":
+                try:
+                    st = state_from_dict(body)
+                    env_p, cfg_p, prof_p = save_gui_state(base_dir, st)
+                    _append_log(f"[OK] Сохранено: {env_p.name}, {cfg_p.name}, {prof_p.name}")
+                    self._send_json({"ok": True})
+                except Exception as exc:
+                    _append_log(f"[ERR] Ошибка сохранения: {exc}")
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if self.path == "/api/detect-chat":
+                token = str(body.get("token") or "").strip()
+                me = _tg_get(token, "getMe")
+                bot_user = str((me or {}).get("result", {}).get("username") or "").strip() if me else ""
+                cid, uname = _extract_chat_from_updates(_tg_get(token, "getUpdates?limit=20"))
+                if cid:
+                    _append_log(f"[TG] Chat ID определён: {cid}" + (f" (@{uname})" if uname else ""))
+                    try:
+                        requests.post(
+                            f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={"chat_id": cid, "text": "✅ Universal AI Job Radar v2.2 подключён к этому чату!"},
+                            timeout=10,
+                        )
+                    except Exception:
+                        pass
+                    self._send_json({"chat_id": cid, "username": uname})
+                else:
+                    msg = (
+                        f"Открой https://t.me/{bot_user}, нажми /start и снова кликни «Определить сам»."
+                        if bot_user
+                        else "Не удалось проверить токен — проверь его или узнай Chat ID у @userinfobot."
+                    )
+                    _append_log(f"[TG] {msg}")
+                    self._send_json({"chat_id": "", "bot_url": f"https://t.me/{bot_user}" if bot_user else "", "message": msg})
+                return
+
+            if self.path == "/api/import-resume":
+                try:
+                    filename = str(body.get("filename") or "resume.txt")
+                    raw_bytes = base64.b64decode(str(body.get("content_b64") or ""))
+                    lang = "en" if str(body.get("language") or "ru") == "en" else "ru"
+                    settings = load_runtime_settings(config_path=base_dir / "config.yaml", base_dir=base_dir)
+                    router = LLMRouter.from_config(settings.config.llm)
+                    if not router.is_available:
+                        raise RuntimeError("Сначала введи API-ключ нейросети на вкладке 1.")
+                    _append_log(f"[AI] Разбираю резюме {filename}...")
+                    text = extract_resume_bytes(filename, raw_bytes)
+                    prof, _ = generate_profile_from_resume(router, text, language=lang)
+                    _append_log(f"[AI] Профиль «{prof.name}» заполнен в форме!")
+                    self._send_json({"profile": prof.model_dump(mode="json")})
+                except Exception as exc:
+                    _append_log(f"[ERR] Ошибка импорта резюме: {exc}")
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if self.path == "/api/run":
+                if run_state["running"]:
+                    self._send_json({"message": "Запуск уже выполняется — дождись завершения."})
+                    return
+                dry_run = bool(body.get("dry_run", False))
+                limit_val = body.get("limit")
+                limit = int(limit_val) if limit_val is not None else None
+                run_state["running"] = True
+                lbl = f"Тестовый прогон (limit={limit})" if dry_run else "Боевой запуск"
+                _append_log(f"=== {lbl} запущен... ===")
+
+                def _worker() -> None:
+                    handler = _ListLogHandler(logs, log_lock)
+                    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"))
+                    root_logger = logging.getLogger()
+                    root_logger.setLevel(logging.INFO)
+                    root_logger.addHandler(handler)
+                    try:
+                        settings = load_runtime_settings(config_path=base_dir / "config.yaml", base_dir=base_dir)
+                        run_pipeline(settings, dry_run=dry_run, limit=limit)
+                        _append_log(f"=== {lbl} завершён! Отчёты в папке output/ ===")
+                    except Exception as exc:
+                        _append_log(f"[ERR] Ошибка запуска: {exc}")
+                    finally:
+                        root_logger.removeHandler(handler)
+                        run_state["running"] = False
+
+                threading.Thread(target=_worker, daemon=True).start()
+                self._send_json({"message": f"{lbl} запущен! Смотри лог внизу."})
+                return
+
+            if self.path == "/api/shutdown":
+                self._send_json({"ok": True})
+                srv = server_ref["srv"]
+                if srv is not None:
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+                return
+
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+    server_ref["srv"] = srv
+    return srv
 
 
 def run_gui_app(base_dir: Path) -> int:
-    """Запускает нативное десктопное окно настройки и запуска Job Radar."""
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, scrolledtext, ttk
-
-    state = load_gui_state(base_dir)
-    log_q: queue.Queue[str] = queue.Queue()
-    busy_flag = {"busy": False}
-
-    root = tk.Tk()
-    root.title("Universal AI Job Radar v2.2 — Настройка и запуск")
-    root.geometry("920x780")
-    root.minsize(780, 640)
-
-    style = ttk.Style(root)
-    for theme in ("vista", "clam", "default"):
-        if theme in style.theme_names():
-            style.theme_use(theme)
-            break
-
-    # Главный прокручиваемый контейнер + фиксированная нижняя панель кнопок/логов
-    outer = ttk.Frame(root, padding=10)
-    outer.pack(fill=tk.BOTH, expand=True)
-
-    notebook = ttk.Notebook(outer)
-    notebook.pack(fill=tk.BOTH, expand=True)
-
-    tab_conn = ttk.Frame(notebook, padding=12)
-    tab_prof = ttk.Frame(notebook, padding=12)
-    tab_src = ttk.Frame(notebook, padding=12)
-    notebook.add(tab_conn, text=" 1. Ключи (LLM и Telegram) ")
-    notebook.add(tab_prof, text=" 2. Профиль и фильтры ")
-    notebook.add(tab_src, text=" 3. Источники и каналы ")
-
-    # --- Переменные формы ---
-    var_provider = tk.StringVar(value=state.provider_label)
-    var_api_key = tk.StringVar(value=state.api_key)
-    var_show_key = tk.BooleanVar(value=False)
-    var_model = tk.StringVar(value=state.model)
-    var_base_url = tk.StringVar(value=state.base_url)
-    var_tg_token = tk.StringVar(value=state.telegram_bot_token)
-    var_tg_chat = tk.StringVar(value=state.telegram_chat_id)
-    var_tz = tk.StringVar(value=str(state.tz_offset_hours))
-
-    var_prof_id = tk.StringVar(value=state.profile_id)
-    var_prof_name = tk.StringVar(value=state.profile_name)
-    var_lang = tk.StringVar(value=state.language)
-    var_queries = tk.StringVar(value=_list_to_csv(state.queries))
-    var_fulltext = tk.StringVar(value=_list_to_csv(state.fulltext_queries))
-    var_stop_words = tk.StringVar(value=_list_to_csv(state.stop_words_title))
-    var_remote_only = tk.BooleanVar(value=state.remote_only)
-    var_cities = tk.StringVar(value=_list_to_csv(state.allowed_office_cities))
-    var_min_sal = tk.StringVar(value="" if state.min_salary is None else str(state.min_salary))
-    var_sal_curr = tk.StringVar(value=state.salary_currency)
-    var_min_score = tk.StringVar(value=str(state.min_score))
-    var_max_ai = tk.StringVar(value=str(state.max_ai_per_run))
-    extra_profile_lists: dict[str, list[str]] = {
-        "must_have": list(state.must_have),
-        "nice_to_have": list(state.nice_to_have),
-        "deal_breakers": list(state.deal_breakers),
-        "tg_keywords": list(state.tg_keywords),
-    }
-
-    # --- Вкладка 1: LLM и Telegram ---
-    llm_box = ttk.LabelFrame(tab_conn, text="Нейросеть (LLM)", padding=10)
-    llm_box.pack(fill=tk.X, pady=(0, 10))
-    llm_box.columnconfigure(1, weight=1)
-
-    ttk.Label(llm_box, text="Провайдер:").grid(row=0, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    cmb_provider = ttk.Combobox(
-        llm_box, textvariable=var_provider, values=list(PROVIDER_PRESETS.keys()), state="readonly"
-    )
-    cmb_provider.grid(row=0, column=1, sticky=tk.EW, pady=4)
-    ttk.Button(
-        llm_box,
-        text="Где взять ключ Gemini?",
-        command=lambda: webbrowser.open("https://aistudio.google.com/apikey"),
-    ).grid(row=0, column=2, padx=(8, 0), pady=4)
-
-    ttk.Label(llm_box, text="API-ключ:").grid(row=1, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    ent_key = ttk.Entry(llm_box, textvariable=var_api_key, show="*")
-    ent_key.grid(row=1, column=1, sticky=tk.EW, pady=4)
-    ttk.Checkbutton(
-        llm_box,
-        text="Показать",
-        variable=var_show_key,
-        command=lambda: ent_key.configure(show="" if var_show_key.get() else "*"),
-    ).grid(row=1, column=2, sticky=tk.W, padx=(8, 0))
-
-    ttk.Label(llm_box, text="Модель:").grid(row=2, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    ttk.Entry(llm_box, textvariable=var_model).grid(row=2, column=1, sticky=tk.EW, pady=4)
-    ttk.Label(llm_box, text="(для Gemini стоит авто-fallback)").grid(row=2, column=2, sticky=tk.W, padx=(8, 0))
-
-    lbl_url = ttk.Label(llm_box, text="Base URL:")
-    ent_url = ttk.Entry(llm_box, textvariable=var_base_url)
-
-    def _on_provider_change(_event: Any = None) -> None:
-        lbl = var_provider.get()
-        prov_type, preset_url, preset_model = PROVIDER_PRESETS.get(lbl, ("openai_compatible", "", ""))
-        if preset_model:
-            var_model.set(preset_model)
-        var_base_url.set(preset_url)
-        if prov_type == "gemini":
-            lbl_url.grid_remove()
-            ent_url.grid_remove()
-        else:
-            lbl_url.grid(row=3, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-            ent_url.grid(row=3, column=1, columnspan=2, sticky=tk.EW, pady=4)
-
-    cmb_provider.bind("<<ComboboxSelected>>", _on_provider_change)
-    if PROVIDER_PRESETS.get(var_provider.get(), ("gemini", "", ""))[0] != "gemini":
-        lbl_url.grid(row=3, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-        ent_url.grid(row=3, column=1, columnspan=2, sticky=tk.EW, pady=4)
-
-    tg_box = ttk.LabelFrame(tab_conn, text="Telegram-доставка (можно оставить пустым для работы только в Excel)", padding=10)
-    tg_box.pack(fill=tk.X, pady=(0, 10))
-    tg_box.columnconfigure(1, weight=1)
-
-    ttk.Label(tg_box, text="Bot Token:").grid(row=0, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    ttk.Entry(tg_box, textvariable=var_tg_token).grid(row=0, column=1, sticky=tk.EW, pady=4)
-    ttk.Label(tg_box, text="от @BotFather (/newbot)").grid(row=0, column=2, sticky=tk.W, padx=(8, 0))
-
-    ttk.Label(tg_box, text="Chat ID:").grid(row=1, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    ttk.Entry(tg_box, textvariable=var_tg_chat).grid(row=1, column=1, sticky=tk.EW, pady=4)
-
-    def _detect_chat_id_click() -> None:
-        token = var_tg_token.get().strip()
-        if not token:
-            messagebox.showwarning("Нет токена", "Сначала вставь TELEGRAM_BOT_TOKEN от @BotFather.")
-            return
-        log_q.put("[TG] Проверяю бота и ищу Chat ID...")
-
-        def _worker() -> None:
-            me = _tg_get(token, "getMe")
-            bot_user = str((me or {}).get("result", {}).get("username") or "").strip() if me else ""
-            if bot_user:
-                log_q.put(f"[TG] Бот найден: @{bot_user} (https://t.me/{bot_user})")
-            cid, uname = _extract_chat_from_updates(_tg_get(token, "getUpdates?limit=20"))
-            if cid:
-                root.after(0, lambda: var_tg_chat.set(cid))
-                log_q.put(f"[TG] Chat ID определён автоматически: {cid}" + (f" (@{uname})" if uname else ""))
-                try:
-                    requests.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": cid, "text": "✅ Universal AI Job Radar подключён к этому чату!"},
-                        timeout=10,
-                    )
-                except Exception:
-                    pass
-                root.after(0, lambda: messagebox.showinfo("Готово", f"Chat ID найден: {cid}\nОтправлено проверочное сообщение в Telegram!"))
-            else:
-                hint = (
-                    f"Открой своего бота https://t.me/{bot_user} в Telegram, нажми Start (/start) и снова нажми эту кнопку."
-                    if bot_user
-                    else "Проверь корректность токена или узнай Chat ID у @userinfobot."
-                )
-                log_q.put(f"[TG] Chat ID пока не найден. {hint}")
-                root.after(0, lambda: messagebox.showinfo("Нужен /start", hint))
-                if bot_user:
-                    webbrowser.open(f"https://t.me/{bot_user}")
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    ttk.Button(tg_box, text="Определить Chat ID сам", command=_detect_chat_id_click).grid(
-        row=1, column=2, padx=(8, 0), pady=4
-    )
-
-    ttk.Label(tg_box, text="Часовой пояс (UTC):").grid(row=2, column=0, sticky=tk.W, pady=4, padx=(0, 8))
-    ttk.Entry(tg_box, textvariable=var_tz, width=8).grid(row=2, column=1, sticky=tk.W, pady=4)
-    ttk.Label(tg_box, text="определён автоматически по ПК").grid(row=2, column=2, sticky=tk.W, padx=(8, 0))
-
-    # --- Вкладка 2: Профиль и фильтры ---
-    top_prof = ttk.Frame(tab_prof)
-    top_prof.pack(fill=tk.X, pady=(0, 8))
-
-    def _collect_state_from_widgets() -> GuiFormState:
-        min_sal_txt = var_min_sal.get().strip()
-        min_sal_val = int(min_sal_txt) if min_sal_txt.isdigit() else None
-        tz_txt = var_tz.get().strip()
-        tz_val = int(tz_txt) if tz_txt.lstrip("-").isdigit() else detect_local_tz_offset()
-        min_sc = int(var_min_score.get()) if var_min_score.get().strip().isdigit() else 60
-        max_ai = int(var_max_ai.get()) if var_max_ai.get().strip().isdigit() else 36
-        channels = _csv_to_list(txt_channels.get("1.0", tk.END))
-        return GuiFormState(
-            provider_label=var_provider.get(),
-            api_key=var_api_key.get().strip(),
-            model=var_model.get().strip(),
-            base_url=var_base_url.get().strip(),
-            telegram_bot_token=var_tg_token.get().strip(),
-            telegram_chat_id=var_tg_chat.get().strip(),
-            tz_offset_hours=tz_val,
-            profile_id=var_prof_id.get().strip() or "my_track",
-            profile_name=var_prof_name.get().strip() or "My Profile",
-            language=var_lang.get(),
-            bio=txt_bio.get("1.0", tk.END).strip(),
-            must_have=extra_profile_lists["must_have"],
-            nice_to_have=extra_profile_lists["nice_to_have"],
-            deal_breakers=extra_profile_lists["deal_breakers"],
-            queries=_csv_to_list(var_queries.get()),
-            fulltext_queries=_csv_to_csv_list(var_fulltext.get()),
-            tg_keywords=extra_profile_lists["tg_keywords"],
-            stop_words_title=_csv_to_list(var_stop_words.get()),
-            remote_only=var_remote_only.get(),
-            allowed_office_cities=_csv_to_list(var_cities.get()),
-            min_salary=min_sal_val,
-            salary_currency=var_sal_curr.get().strip() or "RUB",
-            min_score=min_sc,
-            max_ai_per_run=max_ai,
-            enabled_sources={k: bool(v.get()) for k, v in source_vars.items()},
-            telegram_channels=channels,
-        )
-
-    def _csv_to_csv_list(raw: str) -> list[str]:
-        return _csv_to_list(raw)
-
-    def _import_resume_click() -> None:
-        if busy_flag["busy"]:
-            return
-        file_path = filedialog.askopenfilename(
-            title="Выбери резюме (.pdf, .md, .txt)",
-            filetypes=[
-                ("Резюме (*.pdf;*.md;*.txt)", "*.pdf *.md *.txt"),
-                ("PDF (*.pdf)", "*.pdf"),
-                ("Все файлы (*.*)", "*.*"),
-            ],
-        )
-        if not file_path:
-            return
-
-        # Сначала сохраняем ключи, чтобы LLMRouter увидел актуальный API-ключ и модель
-        try:
-            st_now = _collect_state_from_widgets()
-            save_gui_state(base_dir, st_now)
-        except Exception as exc:
-            messagebox.showerror("Ошибка сохранения ключей", str(exc))
-            return
-
-        busy_flag["busy"] = True
-        log_q.put(f"[AI] Читаю резюме {Path(file_path).name} и заполняю профиль...")
-
-        def _worker() -> None:
-            try:
-                settings = load_runtime_settings(config_path=base_dir / "config.yaml", base_dir=base_dir)
-                router = LLMRouter.from_config(settings.config.llm)
-                if not router.is_available:
-                    raise RuntimeError("Сначала введи API-ключ нейросети на вкладке 1.")
-                text = extract_resume_file(Path(file_path))
-                prof, _ = generate_profile_from_resume(router, text, language=var_lang.get())
-
-                def _apply_to_form() -> None:
-                    var_prof_id.set(prof.id)
-                    var_prof_name.set(prof.name)
-                    var_lang.set(prof.language)
-                    txt_bio.delete("1.0", tk.END)
-                    txt_bio.insert("1.0", prof.bio)
-                    var_queries.set(_list_to_csv(prof.search.queries))
-                    var_stop_words.set(_list_to_csv(prof.search.stop_words_title))
-                    var_remote_only.set(prof.search.remote_only)
-                    var_min_sal.set("" if prof.search.min_salary is None else str(prof.search.min_salary))
-                    var_sal_curr.set(prof.search.salary_currency)
-                    extra_profile_lists["must_have"] = list(prof.must_have)
-                    extra_profile_lists["nice_to_have"] = list(prof.nice_to_have)
-                    extra_profile_lists["deal_breakers"] = list(prof.deal_breakers)
-                    extra_profile_lists["tg_keywords"] = list(prof.search.tg_keywords)
-                    log_q.put(f"[AI] Готово! Поля профиля «{prof.name}» заполнены — проверь и нажми «Сохранить».")
-                    messagebox.showinfo(
-                        "Резюме разобрано",
-                        f"Профиль «{prof.name}» заполнен в форме!\nМожешь подправить любые поля и нажать «Сохранить настройки».",
-                    )
-
-                root.after(0, _apply_to_form)
-            except Exception as exc:
-                log_q.put(f"[ERR] Ошибка разбора резюме: {exc}")
-                root.after(0, lambda err=str(exc): messagebox.showerror("Ошибка импорта резюме", err))
-            finally:
-                busy_flag["busy"] = False
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    ttk.Button(top_prof, text="Загрузить резюме (.pdf / .md / .txt) и заполнить через AI", command=_import_resume_click).pack(
-        side=tk.LEFT
-    )
-
-    pgrid = ttk.Frame(tab_prof)
-    pgrid.pack(fill=tk.BOTH, expand=True)
-    pgrid.columnconfigure(1, weight=1)
-    pgrid.columnconfigure(3, weight=1)
-
-    ttk.Label(pgrid, text="Название трека:").grid(row=0, column=0, sticky=tk.W, pady=3, padx=(0, 6))
-    ttk.Entry(pgrid, textvariable=var_prof_name).grid(row=0, column=1, sticky=tk.EW, pady=3, padx=(0, 10))
-    ttk.Label(pgrid, text="ID / Язык:").grid(row=0, column=2, sticky=tk.W, pady=3, padx=(0, 6))
-    sub_id = ttk.Frame(pgrid)
-    sub_id.grid(row=0, column=3, sticky=tk.EW, pady=3)
-    ttk.Entry(sub_id, textvariable=var_prof_id, width=16).pack(side=tk.LEFT, fill=tk.X, expand=True)
-    ttk.Combobox(sub_id, textvariable=var_lang, values=["ru", "en"], state="readonly", width=5).pack(
-        side=tk.LEFT, padx=(6, 0)
-    )
-
-    ttk.Label(pgrid, text="О себе (опыт и стек):").grid(row=1, column=0, sticky=tk.NW, pady=3, padx=(0, 6))
-    txt_bio = scrolledtext.ScrolledText(pgrid, height=5, wrap=tk.WORD, font=("Segoe UI", 9))
-    txt_bio.grid(row=1, column=1, columnspan=3, sticky=tk.EW, pady=3)
-    txt_bio.insert("1.0", state.bio)
-
-    ttk.Label(pgrid, text="Запросы (заголовки):").grid(row=2, column=0, sticky=tk.W, pady=3, padx=(0, 6))
-    ttk.Entry(pgrid, textvariable=var_queries).grid(row=2, column=1, columnspan=3, sticky=tk.EW, pady=3)
-
-    ttk.Label(pgrid, text="Маркеры HH (весь текст):").grid(row=3, column=0, sticky=tk.W, pady=3, padx=(0, 6))
-    ttk.Entry(pgrid, textvariable=var_fulltext).grid(row=3, column=1, columnspan=3, sticky=tk.EW, pady=3)
-
-    ttk.Label(pgrid, text="Стоп-слова (заголовок):").grid(row=4, column=0, sticky=tk.W, pady=3, padx=(0, 6))
-    ttk.Entry(pgrid, textvariable=var_stop_words).grid(row=4, column=1, columnspan=3, sticky=tk.EW, pady=3)
-
-    ttk.Checkbutton(pgrid, text="Только удалённая работа", variable=var_remote_only).grid(
-        row=5, column=0, columnspan=2, sticky=tk.W, pady=4
-    )
-    ttk.Label(pgrid, text="Свои города офиса:").grid(row=5, column=2, sticky=tk.W, pady=4, padx=(0, 6))
-    ttk.Entry(pgrid, textvariable=var_cities).grid(row=5, column=3, sticky=tk.EW, pady=4)
-
-    ttk.Label(pgrid, text="Мин. зарплата:").grid(row=6, column=0, sticky=tk.W, pady=3, padx=(0, 6))
-    sub_sal = ttk.Frame(pgrid)
-    sub_sal.grid(row=6, column=1, sticky=tk.W, pady=3)
-    ttk.Entry(sub_sal, textvariable=var_min_sal, width=12).pack(side=tk.LEFT)
-    ttk.Combobox(sub_sal, textvariable=var_sal_curr, values=["RUB", "KZT", "USD", "EUR"], state="readonly", width=6).pack(
-        side=tk.LEFT, padx=(6, 0)
-    )
-
-    ttk.Label(pgrid, text="Мин. балл AI / Лимит:").grid(row=6, column=2, sticky=tk.W, pady=3, padx=(0, 6))
-    sub_sc = ttk.Frame(pgrid)
-    sub_sc.grid(row=6, column=3, sticky=tk.W, pady=3)
-    ttk.Entry(sub_sc, textvariable=var_min_score, width=6).pack(side=tk.LEFT)
-    ttk.Label(sub_sc, text=" / ").pack(side=tk.LEFT)
-    ttk.Entry(sub_sc, textvariable=var_max_ai, width=6).pack(side=tk.LEFT)
-
-    # --- Вкладка 3: Источники и Telegram-каналы ---
-    src_box = ttk.LabelFrame(tab_src, text="Включённые площадки", padding=10)
-    src_box.pack(fill=tk.X, pady=(0, 10))
-    source_vars: dict[str, tk.BooleanVar] = {}
-    for idx, (src_key, src_title) in enumerate(ALL_SOURCES):
-        bv = tk.BooleanVar(value=bool(state.enabled_sources.get(src_key, False)))
-        source_vars[src_key] = bv
-        ttk.Checkbutton(src_box, text=src_title, variable=bv).grid(
-            row=idx // 4, column=idx % 4, sticky=tk.W, padx=10, pady=4
-        )
-
-    ch_box = ttk.LabelFrame(tab_src, text="Открытые Telegram-каналы (через запятую, без @)", padding=10)
-    ch_box.pack(fill=tk.BOTH, expand=True)
-    txt_channels = scrolledtext.ScrolledText(ch_box, height=5, wrap=tk.WORD, font=("Segoe UI", 9))
-    txt_channels.pack(fill=tk.BOTH, expand=True)
-    txt_channels.insert("1.0", _list_to_csv(state.telegram_channels))
-
-    # --- Нижняя панель кнопок и живой лог ---
-    btn_bar = ttk.Frame(outer, padding=(0, 8, 0, 6))
-    btn_bar.pack(fill=tk.X)
-
-    def _save_click(show_popup: bool = True) -> bool:
-        try:
-            st = _collect_state_from_widgets()
-            env_p, cfg_p, prof_p = save_gui_state(base_dir, st)
-            log_q.put(f"[OK] Сохранено: {env_p.name}, {cfg_p.name}, {prof_p.name}")
-            if show_popup:
-                messagebox.showinfo("Сохранено", f"Настройки сохранены!\n\n- {env_p}\n- {cfg_p}\n- {prof_p}")
-            return True
-        except Exception as exc:
-            log_q.put(f"[ERR] Ошибка сохранения: {exc}")
-            messagebox.showerror("Ошибка валидации", str(exc))
-            return False
-
-    def _run_radar_click(dry_run: bool, limit: int | None) -> None:
-        if busy_flag["busy"]:
-            messagebox.showinfo("Занято", "Дождись завершения текущей задачи.")
-            return
-        if not _save_click(show_popup=False):
-            return
-        busy_flag["busy"] = True
-        mode_lbl = f"Тестовый прогон (limit={limit})" if dry_run else "Боевой запуск"
-        log_q.put(f"=== {mode_lbl} запущен... ===")
-
-        def _worker() -> None:
-            handler = _QueueLogHandler(log_q)
-            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"))
-            root_logger = logging.getLogger()
-            root_logger.setLevel(logging.INFO)
-            root_logger.addHandler(handler)
-            try:
-                settings = load_runtime_settings(config_path=base_dir / "config.yaml", base_dir=base_dir)
-                run_pipeline(settings, dry_run=dry_run, limit=limit)
-                log_q.put(f"=== {mode_lbl} завершён! Отчёты в папке output/ ===")
-            except Exception as exc:
-                log_q.put(f"[ERR] Ошибка выполнения: {exc}")
-            finally:
-                root_logger.removeHandler(handler)
-                busy_flag["busy"] = False
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    ttk.Button(btn_bar, text="Сохранить настройки", command=lambda: _save_click(True)).pack(side=tk.LEFT, padx=(0, 8))
-    ttk.Button(btn_bar, text="Тест (5 вакансий, dry-run)", command=lambda: _run_radar_click(True, 5)).pack(
-        side=tk.LEFT, padx=(0, 8)
-    )
-    ttk.Button(btn_bar, text="Запустить радар сейчас", command=lambda: _run_radar_click(False, None)).pack(
-        side=tk.LEFT, padx=(0, 8)
-    )
-
-    log_box = scrolledtext.ScrolledText(outer, height=9, state=tk.DISABLED, font=("Consolas", 9))
-    log_box.pack(fill=tk.BOTH, expand=False)
-
-    def _poll_logs() -> None:
-        while not log_q.empty():
-            line = log_q.get_nowait()
-            log_box.configure(state=tk.NORMAL)
-            log_box.insert(tk.END, line + "\n")
-            log_box.see(tk.END)
-            log_box.configure(state=tk.DISABLED)
-        root.after(150, _poll_logs)
-
-    log_q.put("Готово к работе. Заполни вкладки 1-3 (или загрузи PDF-резюме) и нажми «Сохранить настройки».")
-    _poll_logs()
-    root.mainloop()
+    """Поднимает локальный stdlib HTTP-сервер и открывает GUI в браузере пользователя."""
+    srv = create_setup_server(base_dir, port=0)
+    port = srv.server_address[1]
+    url = f"http://127.0.0.1:{port}"
+    print(f"=== GUI настройки открыт в браузере: {url} ===")
+    print("Чтобы закрыть, нажми 'Закрыть сервер' в браузере или Ctrl+C здесь.")
+    webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
     return 0

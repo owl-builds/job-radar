@@ -29,6 +29,5 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
-echo Opening GUI window...
-start "" ".venv\Scripts\pythonw.exe" main.py --gui
-exit /b 0
+echo Opening local Setup GUI in your browser...
+".venv\Scripts\python.exe" main.py --gui
