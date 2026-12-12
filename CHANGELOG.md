@@ -2,6 +2,15 @@
 
 История изменений форка **Universal AI Job Radar** (на базе `nemnogoyounosti/job-radar`).
 
+## [2.1.1] — 2026-12-12
+
+### Исправлено и улучшено
+- **Актуальная модель Gemini по умолчанию (`gemini-3.5-flash-lite`):** заменена закрытая для новых аккаунтов `gemini-2.5-flash-lite` и обновлена цепочка fallback (`gemini-3.5-flash-lite → gemini-3.5-flash → gemini-2.5-flash → gemini-2.5-flash-lite`).
+- **Мгновенный fallback при `404 NOT_FOUND`:** `LLMRouter` больше не тратит 3 повторные попытки на недоступную модель, а сразу переключается на следующую.
+- **Умный мастер `--setup`:** модель Gemini подставляется автоматически, `TELEGRAM_CHAT_ID` определяется сам через Telegram API (`getMe` + `getUpdates` + тестовое сообщение), часовой пояс (`TZ_OFFSET_HOURS`) определяется автоматически по ПК, добавлены готовые пресеты для OpenRouter / DeepSeek / Groq / Ollama.
+
+---
+
 ## [2.1.0] — 2026-12-12
 
 Фокус на простоту, скорость и 100% работу в бесплатном GitHub Actions 24/7 (без лишнего VPS-груза) + интеграция лучших поисковых находок из обновлённого `nemnogoyounosti/job-radar` в универсальном виде.

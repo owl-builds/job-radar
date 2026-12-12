@@ -25,7 +25,12 @@ class RouterUsageStats:
     output_tokens: int = 0
 
 
-DEFAULT_GEMINI_FALLBACKS = ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash")
+DEFAULT_GEMINI_FALLBACKS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+)
 
 
 class LLMRouter:
@@ -88,9 +93,11 @@ class LLMRouter:
                     err_str = str(exc)
                     is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "rate limit" in err_str.lower()
                     is_auth = "401" in err_str or "403" in err_str or "API_KEY_INVALID" in err_str
+                    is_not_found = "404" in err_str or "NOT_FOUND" in err_str or "no longer available" in err_str.lower()
 
-                    if is_auth:
-                        logger.warning("LLM %s: ошибка доступа/ключа (%s), переход на fallback.", prov.label, exc)
+                    if is_auth or is_not_found:
+                        reason = "модель недоступна (404)" if is_not_found else "ошибка доступа/ключа"
+                        logger.warning("LLM %s: %s, мгновенный переход на fallback.", prov.label, reason)
                         break
 
                     # Если есть резервный провайдер и пойман 429 на последней/первой попытке — не ждём долго

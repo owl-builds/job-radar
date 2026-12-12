@@ -105,3 +105,32 @@ def test_scorer_marks_ai_error_when_all_providers_fail() -> None:
     assert outcomes[0].status == "ai_error"
     assert outcomes[0].score == 0
     assert "500" in outcomes[0].error_msg
+
+
+def test_router_switches_immediately_on_404_not_found() -> None:
+    dead = _FakeProvider([RuntimeError("404 NOT_FOUND: model no longer available")], name="old-model")
+    alive = _FakeProvider(
+        [
+            json.dumps(
+                {
+                    "items": [
+                        {"item_id": "0", "score": 80, "summary": "OK", "pros": "Python", "cons": "—", "red_flags": ""}
+                    ]
+                }
+            )
+        ],
+        name="gemini-3.5-flash-lite",
+    )
+    router = LLMRouter(providers=[dead, alive], retry_sleep_scale=0.0)
+    profile = ProfileConfig(
+        id="p1",
+        name="Test",
+        bio="Python",
+        scoring=ScoringConfig(min_score=90, batch_size=5, generate_cover_letter=False),
+    )
+    scorer = TwoPhaseScorer(router=router, profile=profile)
+
+    outcomes = scorer.score_vacancies([_sample_vacancies()[0]])
+    assert dead.calls == 1  # Мгновенный переход без повторных попыток на 404
+    assert outcomes[0].status == "scored"
+    assert outcomes[0].llm_model == "openai_compatible:gemini-3.5-flash-lite"

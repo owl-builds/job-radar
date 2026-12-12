@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from job_radar.config_schema import LLMProviderConfig, load_runtime_settings
 from job_radar.llm.copilot import extract_resume_bytes, generate_profile_from_resume
 from job_radar.llm.providers import BaseLLMProvider, LLMCallResult
 from job_radar.llm.router import LLMRouter
-from job_radar.setup_wizard import run_setup_wizard
+from job_radar.setup_wizard import DEFAULT_GEMINI_MODEL, run_setup_wizard
 
 
 class _StubProvider(BaseLLMProvider):
@@ -60,19 +61,35 @@ def test_resume_import_generates_valid_profile() -> None:
     assert "backend_python" in yaml_out
 
 
-def test_setup_wizard_creates_working_env_config_and_profile(tmp_path: Path) -> None:
-    # Копируем шаблон config.example.yaml в tmp_path
+def test_setup_wizard_auto_detects_model_chat_id_and_tz(tmp_path: Path, monkeypatch: Any) -> None:
     src_cfg = Path(__file__).resolve().parent.parent / "config.example.yaml"
     (tmp_path / "config.example.yaml").write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")
 
+    # Мокаем Telegram API: getMe + getUpdates автоматически отдают chat_id = 777888
+    def _fake_tg_get(token: str, method: str, timeout: int = 10) -> dict[str, Any]:
+        if method == "getMe":
+            return {"ok": True, "result": {"username": "my_radar_bot"}}
+        return {
+            "ok": True,
+            "result": [
+                {"update_id": 1, "message": {"chat": {"id": 777888, "username": "alice"}, "text": "/start"}}
+            ],
+        }
+
+    sent_welcome = {"called": False}
+
+    def _fake_post(url: str, json: dict[str, Any], timeout: int = 10) -> Any:
+        sent_welcome["called"] = True
+        return type("Resp", (), {"ok": True})()
+
+    monkeypatch.setattr("job_radar.setup_wizard._tg_get", _fake_tg_get)
+    monkeypatch.setattr("job_radar.setup_wizard.requests.post", _fake_post)
+
     answers = iter(
         [
-            "1",                              # Gemini
-            "AIza_fake_key",                  # GEMINI_API_KEY
-            "gemini-2.5-flash-lite",          # model
-            "123:token",                      # TG token
-            "987654",                         # TG chat id
-            "5",                              # TZ
+            "1",                              # Gemini (модель НЕ спрашивается — ставится сама!)
+            "AIza_fake_key_12345",            # GEMINI_API_KEY
+            "123:fake_bot_token",             # TELEGRAM_BOT_TOKEN (Chat ID и TZ определяются сами!)
             "",                               # без файла резюме (вручную)
             "AI / Python Developer",          # роль
             "Python, боты и AI-пайплайны",    # bio
@@ -86,9 +103,11 @@ def test_setup_wizard_creates_working_env_config_and_profile(tmp_path: Path) -> 
 
     rc = run_setup_wizard(tmp_path, input_fn=lambda _prompt: next(answers))
     assert rc == 0
-    assert (tmp_path / ".env").exists()
-    assert (tmp_path / "config.yaml").exists()
-    assert (tmp_path / "profiles" / "my_track.local.yaml").exists()
+    assert sent_welcome["called"] is True
+
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert f"GEMINI_MODEL={DEFAULT_GEMINI_MODEL}" in env_text
+    assert "TELEGRAM_CHAT_ID=777888" in env_text
 
     settings = load_runtime_settings(config_path=tmp_path / "config.yaml", base_dir=tmp_path)
     prof = settings.config.profiles[0]

@@ -65,7 +65,7 @@ def resolve_base_dir() -> Path:
 
 class LLMProviderConfig(BaseModel):
     provider: Literal["gemini", "openai_compatible"] = "gemini"
-    model: str = "gemini-2.5-flash-lite"
+    model: str = "gemini-3.5-flash-lite"
     api_key_env: str = "GEMINI_API_KEY"
     base_url: str = ""
     rpm_limit: float = Field(default=15.0, ge=0.0)
