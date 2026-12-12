@@ -1,7 +1,8 @@
 """Точка входа CLI для Universal AI Job Radar v2.1.
 
 Примеры запуска:
-  python main.py --setup                               # Быстрая пошаговая настройка (.env + config.yaml + профиль)
+  python main.py --gui                                 # Простое GUI-окно настройки, правки и запуска
+  python main.py --setup                               # Консольный мастер быстрой настройки
   python main.py --import-resume cv.pdf --out p.yaml   # Генерация YAML-профиля из PDF/MD/TXT резюме
   python main.py --check-config                        # Валидация конфигурации (v2 или legacy v1)
   python main.py --dry-run --no-ai --limit 10          # Быстрая проверка парсеров без LLM и отправки
@@ -109,8 +110,9 @@ def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: P
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Universal AI Job Radar v2.1")
-    parser.add_argument("--setup", action="store_true", help="Интерактивный мастер быстрой настройки (.env + config.yaml + профиль)")
+    parser = argparse.ArgumentParser(description="Universal AI Job Radar v2.2")
+    parser.add_argument("--gui", action="store_true", help="Открыть GUI-окно настройки, редактирования и запуска")
+    parser.add_argument("--setup", action="store_true", help="Консольный мастер быстрой настройки")
     parser.add_argument("--config", type=Path, default=None, help="Путь к YAML-файлу конфигурации")
     parser.add_argument("--profile", type=str, default=None, help="Запустить только указанный ID профиля")
     parser.add_argument("--dry-run", action="store_true", help="Тестовый запуск без записи в БД, Telegram и Sheets")
@@ -124,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lang", type=str, default="ru", choices=["ru", "en"], help="Язык профиля при --import-resume")
     parser.add_argument("--verbose", action="store_true", help="Подробное логирование (DEBUG)")
     args = parser.parse_args(argv)
+
+    if args.gui:
+        from job_radar.gui_setup import run_gui_app
+
+        return run_gui_app(resolve_base_dir())
 
     if args.setup:
         from job_radar.setup_wizard import run_setup_wizard

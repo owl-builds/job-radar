@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "2.1.1"
+version = "2.2.0"
 description = "Универсальный AI-радар вакансий: 11 источников, Full-Text Hydration, мульти-LLM 2-фазный батч-скоринг и автозапуск 24/7 в GitHub Actions"
 readme = "README.md"
 requires-python = ">=3.10"

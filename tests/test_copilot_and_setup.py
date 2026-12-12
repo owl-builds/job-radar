@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from job_radar.config_schema import LLMProviderConfig, load_runtime_settings
+from job_radar.gui_setup import GuiFormState, load_gui_state, save_gui_state
 from job_radar.llm.copilot import extract_resume_bytes, generate_profile_from_resume
 from job_radar.llm.providers import BaseLLMProvider, LLMCallResult
 from job_radar.llm.router import LLMRouter
@@ -90,7 +91,7 @@ def test_setup_wizard_auto_detects_model_chat_id_and_tz(tmp_path: Path, monkeypa
             "1",                              # Gemini (модель НЕ спрашивается — ставится сама!)
             "AIza_fake_key_12345",            # GEMINI_API_KEY
             "123:fake_bot_token",             # TELEGRAM_BOT_TOKEN (Chat ID и TZ определяются сами!)
-            "",                               # без файла резюме (вручную)
+            "3",                              # режим 3: заполнить вручную
             "AI / Python Developer",          # роль
             "Python, боты и AI-пайплайны",    # bio
             "Python разработчик, AI инженер", # queries
@@ -115,3 +116,39 @@ def test_setup_wizard_auto_detects_model_chat_id_and_tz(tmp_path: Path, monkeypa
     assert prof.search.fulltext_queries == ["Cursor", "Claude"]
     assert prof.search.allowed_office_cities == ["Алматы", "Астана"]
     assert prof.search.min_salary == 120000
+
+
+def test_gui_state_save_and_reload_roundtrip(tmp_path: Path) -> None:
+    src_cfg = Path(__file__).resolve().parent.parent / "config.example.yaml"
+    (tmp_path / "config.example.yaml").write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+
+    st = GuiFormState(
+        provider_label="Google Gemini (бесплатно)",
+        api_key="AQ_test_key_999",
+        model=DEFAULT_GEMINI_MODEL,
+        telegram_bot_token="111:bot_tok",
+        telegram_chat_id="555444",
+        tz_offset_hours=5,
+        profile_id="artem_track",
+        profile_name="IT / AI Automation",
+        bio="Системный администратор и AI-автоматизатор.",
+        queries=["Python разработчик", "Системный администратор"],
+        fulltext_queries=["Cursor", "n8n"],
+        stop_words_title=["1с", "java "],
+        remote_only=False,
+        allowed_office_cities=["Усть-Каменогорск", "Алматы"],
+        min_salary=100000,
+        min_score=62,
+    )
+
+    env_p, cfg_p, prof_p = save_gui_state(tmp_path, st)
+    assert env_p.exists() and cfg_p.exists() and prof_p.exists()
+
+    reloaded = load_gui_state(tmp_path)
+    assert reloaded.api_key == "AQ_test_key_999"
+    assert reloaded.model == DEFAULT_GEMINI_MODEL
+    assert reloaded.telegram_chat_id == "555444"
+    assert reloaded.profile_id == "artem_track"
+    assert reloaded.allowed_office_cities == ["Усть-Каменогорск", "Алматы"]
+    assert reloaded.min_salary == 100000
+    assert reloaded.min_score == 62

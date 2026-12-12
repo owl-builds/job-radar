@@ -1,8 +1,9 @@
 @echo off
 setlocal
+chcp 65001 >nul
 cd /d "%~dp0"
 
-echo === Universal AI Job Radar v2.1 - First-Time Setup ===
+echo === Universal AI Job Radar v2.2 - Setup & Launcher ===
 where python >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Python 3.10+ not found in PATH. Install from https://www.python.org/downloads/
@@ -18,19 +19,16 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
+    echo Installing dependencies...
+    ".venv\Scripts\python.exe" -m pip install -q --upgrade pip
+    ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt
+    if errorlevel 1 (
+        echo [ERROR] Failed to install dependencies
+        pause
+        exit /b 1
+    )
 )
 
-echo Installing dependencies...
-".venv\Scripts\python.exe" -m pip install -q --upgrade pip
-".venv\Scripts\python.exe" -m pip install -q -r requirements.txt
-if errorlevel 1 (
-    echo [ERROR] Failed to install dependencies
-    pause
-    exit /b 1
-)
-
-echo Starting interactive setup wizard...
-".venv\Scripts\python.exe" main.py --setup
-echo.
-echo Setup finished. You can now run run_radar.bat
-pause
+echo Opening GUI window...
+start "" ".venv\Scripts\pythonw.exe" main.py --gui
+exit /b 0
