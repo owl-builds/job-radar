@@ -1,0 +1,152 @@
+# Пример универсального профиля поиска (скопируй в profiles/my_track.local.yaml и укажи в config.yaml)
+
+id: "python_ai_engineer"
+name: "Python / AI Automation"
+enabled: true
+language: "ru"                        # ru | en — язык выжимки и сопроводительного письма
+
+# Контакты и честный уровень языков (подтягиваются автоматически из резюме или заполняются в форме)
+email: ""
+portfolio_url: ""
+telegram_contact: ""
+whatsapp_contact: ""
+salary_expectation: ""
+languages:
+  ru: "родной"
+  en: "B1 — чтение технической документации со словарём/ИИ"
+
+# Проекты, которые СТРОГО запрещено упоминать в сопроводительных письмах работодателям
+excluded_projects_for_letters: []
+
+# Смежные роли, мимикрирующие под целевой стек (AI-скоринг снижает им балл)
+non_target_roles:
+  - "чистый системный/бизнес-аналитик без разработки и сборки"
+  - "ручной QA без автоматизации"
+  - "классический продуктовый менеджер / проджект-координатор"
+
+# Описание кандидата (подставляется в системный промпт автоматически)
+bio: |
+  Инженер по автоматизации и Python-разработчик.
+  Опыт создания парсеров, Telegram-ботов, REST API интеграций, пайплайнов обработки данных и AI-агентов (LLM, RAG, n8n).
+  Формат: удалённая работа или проектная занятость.
+
+# Что критически важно (сильно повышает скор)
+must_have:
+  - "Python, API-интеграции, автоматизация процессов или AI/LLM"
+  - "Удалённый формат или гибрид с прозрачными условиями"
+
+# Приятные плюсы (дополнительно повышают скор)
+nice_to_have:
+  - "Telegram-боты, n8n/Make, SQLite/PostgreSQL, Docker, FastAPI"
+  - "Указана зарплатная вилка"
+
+# Жёсткие стоп-факторы (при наличии AI ставит оценку <= 35)
+deal_breakers:
+  - "Требуется строгий 5+ летний опыт в несмежном стеке (Java, C++, 1C, SAP, iOS/Android)"
+  - "Только офис в другом городе без релокации"
+  - "Позиция уровня Director / VP / CTO / Head of Department"
+
+# Стиль и правила сопроводительного письма (только для прошедших порог вакансий)
+letter_style: "Коротко, по делу, без канцелярита и штампов, 3–4 предложения от первого лица."
+letter_constraints:
+  - "Не используй клише вроде 'уникальный опыт', 'глубокая экспертиза', 'прошу рассмотреть мою кандидатуру'"
+  - "Сделай акцент на конкретной задаче из описания вакансии и похожем практическом опыте"
+  - "Не выдумывай несуществующий коммерческий опыт"
+
+search:
+  # Основные запросы по названию роли (ищутся в заголовке вакансии)
+  queries:
+    - "Python разработчик"
+    - "AI автоматизация"
+    - "Telegram бот"
+    - "LLM инженер"
+    - "n8n автоматизатор"
+
+  # Полнотекстовые маркеры для HH / HH.kz / Zarplata (ищутся внутри всего описания вакансии)
+  fulltext_queries:
+    - "Cursor"
+    - "Claude"
+    - "n8n"
+    - "AI-assisted"
+    - "вайбкодинг"
+
+  tg_keywords:
+    - "python"
+    - "ai"
+    - "ии"
+    - "llm"
+    - "автоматизац"
+    - "telegram"
+    - "чат-бот"
+    - "парсер"
+    - "n8n"
+    - "fastapi"
+
+  stop_words_title:
+    - "senior"
+    - "staff"
+    - "principal"
+    - "head of"
+    - "director"
+    - "cto"
+    - "1с"
+    - "bitrix"
+    - "битрикс"
+    - "java "
+    - "c++"
+    - "c#"
+    - ".net"
+    - "ios"
+    - "android"
+    - "бухгалтер"
+    - "юрист"
+
+  stop_words_description:
+    - "неоплачиваемая стажировка"
+    - "холодные звонки"
+
+  company_blacklist: []               # Например: ["Кадровое агентство X"]
+  remote_only: true                   # true — только удалёнка; false — удалёнка + города из allowed_office_cities
+  allowed_office_cities: []           # Например: ["Москва"] или ["Новосибирск", "Академгородок"] или ["Алматы"]
+  area_ids: []                        # ID регионов HH (например ["113"] — РФ, ["40"] — Казахстан)
+  min_salary: 80000                   # Минимальная ЗП (если в вакансии указана сумма — отсеивает ниже порога)
+  salary_currency: "RUB"
+  max_age_days: 14                    # Игнорировать вакансии старше 14 дней
+  max_per_source: 60
+  fuzzy_dedup_threshold: 88           # Порог нечёткой дедупликации (0..100)
+  hydrate_top_n: 50                   # Сколько новых вакансий дозагружать полным текстом за прогон
+
+scoring:
+  min_score: 60                       # Минимальный балл для доставки и генерации cover_letter
+  max_ai_per_run: 36                  # Лимит вакансий на AI-анализ за один прогон
+  batch_size: 6                       # Сколько вакансий оценивать за 1 LLM-запрос (Фаза 1)
+  generate_cover_letter: true
+  extract_red_flags: true
+  max_ai_retries: 3
+
+sources:
+  enabled:
+    habr: true
+    geekjob: true
+    getmatch: true
+    telegram: true
+    hh: true
+    hh_kz: false                      # Включи true для поиска по Казахстану (hh.kz)
+    zarplata: true
+    rabota: true
+    remotive: false                   # Global Remote (EN)
+    remoteok: false                   # Global Remote (EN)
+
+  telegram_channels:
+    - "job_python"
+    - "bot_jobs"
+    - "remoteit"
+    - "remote_it"
+    - "careerspace"
+    - "normrabota"
+    - "finder_jobs"
+    - "remote_jobs_ru"
+
+  telegram_max_per_channel: 8
+  geekjob_pages: 3
+  getmatch_pages: 3

@@ -1,0 +1,33 @@
+# Секреты и локальные конфиги
+.env
+config.yaml
+*.local.yaml
+profiles/*.local.yaml
+google_credentials.json
+*.credentials.json
+
+# Базы данных и артефакты запуска
+*.db
+*.db-shm
+*.db-wal
+output/
+logs/
+backups/
+
+# Python / окружение / кэши
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Временные и эталонные папки (если присутствуют локально)
+job-radar-main/
+source/
+.temp/

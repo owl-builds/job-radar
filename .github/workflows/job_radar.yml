@@ -1,0 +1,139 @@
+name: Universal AI Job Radar v2
+
+on:
+  schedule:
+    # Запуск каждые 4 часа (UTC)
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "ID конкретного профиля (оставь пустым для всех активных)"
+        required: false
+        default: ""
+      limit:
+        description: "Максимум вакансий на AI-анализ"
+        required: false
+        default: ""
+      dry_run:
+        description: "Тестовый запуск без записи в БД, Telegram и Sheets"
+        type: boolean
+        required: false
+        default: false
+      retry_errors:
+        description: "Перепроверить только упавшие вакансии (status=ai_error)"
+        type: boolean
+        required: false
+        default: false
+
+# Защита от гонок и повреждения БД при наложении запусков
+concurrency:
+  group: job-radar-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Восстановление персистентной БД из ветки radar-state
+        id: restore_db
+        continue-on-error: true
+        run: |
+          if git ls-remote --exit-code --heads origin radar-state >/dev/null 2>&1; then
+            git fetch origin radar-state --depth=1
+            git show origin/radar-state:vacancies.db > vacancies.db
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+            echo "БД восстановлена из ветки radar-state."
+          else
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+            echo "Ветка radar-state пока не создана — будет создана новая БД."
+          fi
+
+      - name: Резервное восстановление кэша БД (fallback)
+        if: steps.restore_db.outputs.restored != 'true'
+        uses: actions/cache@v4
+        with:
+          path: vacancies.db
+          key: job-radar-v2-db-${{ github.run_id }}
+          restore-keys: |
+            job-radar-v2-db-
+
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+
+      - name: Валидация конфигурации
+        run: python main.py --check-config
+
+      - name: Запуск AI Job Radar v2.12
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_FALLBACK_PROVIDER: ${{ secrets.LLM_FALLBACK_PROVIDER }}
+          LLM_FALLBACK_API_KEY: ${{ secrets.LLM_FALLBACK_API_KEY }}
+          LLM_FALLBACK_MODEL: ${{ secrets.LLM_FALLBACK_MODEL }}
+          LLM_FALLBACK_BASE_URL: ${{ secrets.LLM_FALLBACK_BASE_URL }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          HH_ACCESS_TOKEN: ${{ secrets.HH_ACCESS_TOKEN }}
+          GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          TZ_OFFSET_HOURS: ${{ secrets.TZ_OFFSET_HOURS || '3' }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.retry_errors }}" = "true" ]; then
+            ARGS="$ARGS --retry-errors"
+          fi
+          if [ -n "${{ inputs.profile }}" ]; then
+            ARGS="$ARGS --profile ${{ inputs.profile }}"
+          fi
+          if [ -n "${{ inputs.limit }}" ]; then
+            ARGS="$ARGS --limit ${{ inputs.limit }}"
+          fi
+          python main.py $ARGS
+
+      - name: Сохранение БД в служебную ветку radar-state
+        if: ${{ inputs.dry_run != true && hashFiles('vacancies.db') != '' }}
+        continue-on-error: true
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cp vacancies.db "$TMP_DIR/vacancies.db"
+          git config user.name "job-radar-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan radar-state-tmp
+          git rm -rf --quiet .
+          cp "$TMP_DIR/vacancies.db" vacancies.db
+          git add -f vacancies.db
+          git commit -m "chore(state): update vacancies.db [run #${{ github.run_number }}]"
+          git push origin HEAD:refs/heads/radar-state --force
+          rm -rf "$TMP_DIR"
+
+      - name: Сохранение Excel/CSV и логов как артефакт запуска
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-radar-reports-${{ github.run_number }}
+          path: |
+            output/
+            logs/
+          retention-days: 7
