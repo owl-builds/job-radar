@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import threading
@@ -22,7 +21,7 @@ from job_radar.config_schema import (
 )
 from job_radar.db import VacancyDB
 from job_radar.exporters.telegram_notifier import TELEGRAM_MAX_LEN, format_vacancy_card
-from job_radar.gui_setup import _HTML_PAGE, create_setup_server, sort_vacancy_items
+from job_radar.gui_setup import create_setup_server, sort_vacancy_items
 from job_radar.llm.auditor import PrecheckEnrichResponse, build_compat_ats_gaps, clean_gap_list
 from job_radar.llm.prompts import PromptBuilder
 from job_radar.llm.providers import BaseLLMProvider, LLMCallResult
@@ -394,32 +393,29 @@ def test_telegram_card_compact_format_with_requirements_gaps_and_pre_block() -> 
 
 
 def test_gui_fast_scan_ui_sorting_api_and_node_js_syntax(tmp_path: Path) -> None:
-    # 1. Проверяем наличие элементов Split-View UX и строгое сохранение raw-строки JS
+    # 1. Проверяем наличие элементов Split-View UX v3.0 в собранном бандле (без эмодзи)
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    js_assets = list((web_dist / "assets").glob("*.js"))
+    assert js_assets
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in js_assets)
     for expected in (
-        'id="vacanciesList"',
-        'id="vacancyDetailPane"',
-        'id="vacSortSelect"',
-        "🔥 Срочные (свежие + балл)",
-        "🎯 По баллу",
-        "🕒 Сначала новые",
-        "📋 Чек-лист отклика",
+        "Сначала срочные и сильные",
+        "По проценту совпадения",
+        "Сначала самые свежие",
+        "Чек-лист работодателя учтён",
         "Будет плюсом:",
-        "⚡ Копировать письмо и открыть ↗",
-        "✅ Отметить «Откликнулся»",
-        "🔍 Глубокая проверка работодателя и вакансии",
-        "manual_recheck",
+        "Скопировать письмо и открыть",
+        "Вы открыли вакансию. Отклик отправлен?",
+        "Обновить сведения",
     ):
-        assert expected in _HTML_PAGE, f"Не найден обязательный элемент UX в _HTML_PAGE: {expected}"
+        assert expected in bundle_js, f"Не найден обязательный элемент UX v3.0 в JS-бандле: {expected}"
 
-    # 2. Проверка синтаксиса всего <script> через node --check (если node установлен)
-    match = re.search(r"<script>([\s\S]*?)</script>", _HTML_PAGE)
-    assert match is not None
+    # 2. Проверка синтаксиса собранного JS через node --check
     node_bin = shutil.which("node")
     assert node_bin is not None, "node должен быть доступен для проверки JS через node --check"
-    js_file = tmp_path / "gui_fast_scan_check.js"
-    js_file.write_text(match.group(1), encoding="utf-8")
-    proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"Ошибка синтаксиса JS (node --check): {proc.stderr}"
+    for asset in js_assets:
+        proc = subprocess.run([node_bin, "--check", str(asset)], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Ошибка синтаксиса JS (node --check): {proc.stderr}"
 
     # 3. Проверка логики сортировки sort_vacancy_items (urgent vs score vs newest)
     now = datetime(2026, 5, 20, 12, 0, tzinfo=timezone.utc)

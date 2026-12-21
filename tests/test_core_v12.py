@@ -18,7 +18,7 @@ from job_radar.config_schema import (
     ScoringConfig,
 )
 from job_radar.db import VacancyDB
-from job_radar.gui_setup import _HTML_PAGE, create_setup_server
+from job_radar.gui_setup import create_setup_server
 from job_radar.llm.auditor import PrecheckEnrichResponse, build_deep_audit_dict
 from job_radar.llm.copilot import extract_resume_bytes
 from job_radar.llm.letter_guard import (
@@ -495,19 +495,21 @@ def test_generate_followup_endpoint_grouped_statuses_and_ui_v12(
         srv.shutdown()
         srv.server_close()
 
-    # 3. Проверяем наличие ключевых UX-элементов v12 в HTML
+    # 3. Проверяем наличие ключевых UX-элементов v3.0 в собранном бандле (без эмодзи и вырезанных блоков v2)
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
     for token in (
-        'id="simpleOnboardingWizard"',
-        'id="simpleFunnelBar"',
-        'id="simpleFiltersPopover"',
-        'id="miniFunnelStrip"',
-        "🎉 Все новые вакансии разобраны!",
-        "↩ Отменить",
-        "🎓 Запомнить мой стиль",
-        "⏰ Написать напоминание HR",
-        "🔍 Подробнее о компании, проверке и вопросах для HR",
+        "Все новые вакансии разобраны",
+        "Отменить",
+        "Запомнить мой стиль",
+        "Напомнить HR",
+        "Обновить сведения",
+        "Вы открыли вакансию. Отклик отправлен?",
+        "Да, в мои отклики",
     ):
-        assert token in _HTML_PAGE, f"Не найден обязательный элемент v12 в HTML/JS: {token}"
+        assert token in bundle_js, f"Не найден обязательный элемент v3.0 в JS-бандле: {token}"
+    assert "miniFunnelStrip" not in bundle_js
+    assert "simpleOnboardingWizard" not in bundle_js
 
 
 def test_no_personal_data_leaks_in_universal_core_and_example_profile() -> None:

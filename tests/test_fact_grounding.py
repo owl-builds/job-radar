@@ -13,7 +13,7 @@ import requests
 import yaml
 
 from job_radar.config_schema import CandidateFactSheet, LLMProviderConfig, ProfileConfig, ScoringConfig
-from job_radar.gui_setup import _HTML_PAGE, create_setup_server, load_gui_state
+from job_radar.gui_setup import create_setup_server, load_gui_state
 from job_radar.llm.auditor import DeepAuditResponse, audit_vacancy
 from job_radar.llm.copilot import _ground_candidate_facts, analyze_resume_with_advice
 from job_radar.llm.prompts import PromptBuilder
@@ -329,11 +329,11 @@ def test_clean_ats_gaps_removes_confirmed_skills_and_keeps_real_gaps() -> None:
 
 
 def test_gui_saves_facts_via_api_and_removes_duplicate_recheck_button(tmp_path: Path, monkeypatch: Any) -> None:
-    # 1. Проверяем HTML/JS: блок паспорта фактов на вкладке 2 и всегда доступную кнопку глубокой проверки работодателя
-    assert 'id="factsDetails"' in _HTML_PAGE
-    assert "Паспорт фактов для AI (автозаполняется из резюме)" in _HTML_PAGE
-    assert "🔍 Глубокая проверка работодателя и вакансии" in _HTML_PAGE
-    assert 'auditBtn.textContent = savedAudit ? "🔍 Перепроверить"' not in _HTML_PAGE
+    # 1. Проверяем собранный бандл v3.0: кнопка глубокой проверки компании без эмодзи
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Обновить сведения" in bundle_js
+    assert "О работодателе" in bundle_js
 
     # 2. Поднимаем локальный сервер и проверяем сохранение facts через /api/save и /api/state
     srv = create_setup_server(tmp_path, port=0)
@@ -510,13 +510,11 @@ def test_analyze_resume_with_advice_populates_and_grounds_facts() -> None:
 def test_gui_strict_precheck_setting_and_flagged_filter_api(tmp_path: Path) -> None:
     from job_radar.db import VacancyDB
 
-    # 1. Проверяем HTML/JS: чекбокс strict_precheck, кнопку фильтра отсеянных, блок проверки работодателя и защиту от дубля письма
-    assert 'id="strict_precheck"' in _HTML_PAGE
-    assert "Пропускать только надёжные вакансии (авто-предпроверка)" in _HTML_PAGE
-    assert 'id="flaggedFilterBtn"' in _HTML_PAGE
-    assert "⚠️ Сомнительные" in _HTML_PAGE
-    assert "renderDeepAuditBlock" in _HTML_PAGE
-    assert "normalizeLetterCompare" in _HTML_PAGE
+    # 1. Проверяем собранный бандл v3.0: фильтрация пограничных/сомнительных и сравнение писем
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Показывать пограничные и сомнительные" in bundle_js
+    assert "/api/vacancies/audit" in bundle_js
 
     # 2. Обратная совместимость старого YAML без strict_precheck -> True по умолчанию
     legacy_prof = ProfileConfig.model_validate({"id": "old", "name": "Old", "scoring": {"min_score": 65}})

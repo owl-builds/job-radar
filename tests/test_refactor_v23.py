@@ -27,7 +27,7 @@ from job_radar.exporters.telegram_notifier import (
     TelegramNotifier,
     build_unified_report_messages,
 )
-from job_radar.gui_setup import _HTML_PAGE, create_setup_server
+from job_radar.gui_setup import create_setup_server
 from job_radar.llm.auditor import detect_explicit_apply_checklist
 from job_radar.llm.copilot import analyze_resume_with_advice
 from job_radar.llm.prompts import PromptBuilder
@@ -211,7 +211,7 @@ def test_unified_telegram_report_single_message_and_4096_chunking() -> None:
         run_time_str="09:30",
     )
     assert len(msgs_single) == 1
-    assert "AI-Радар · 2 новых" in msgs_single[0]
+    assert "Отклик · новые вакансии (2)" in msgs_single[0]
     assert "09:30 · авто" in msgs_single[0]
     assert "Собрано 45 → оценено 18 · Python / Автоматизация" in msgs_single[0]
     assert "📋 чек-лист" in msgs_single[0]
@@ -377,8 +377,8 @@ def test_guaranteed_scoring_queue_cover_letter_backfill_and_checklist_badge(
     assert rep1["profiles"]["auto_prof"]["pending_queue"] == 3
     # Компактный alert источников + 1 компактный отчёт (без старой шапки «Автоматический по таймеру»)
     assert len(tg_sent) == 2
-    assert any("⚠️ <b>Проблемы источников</b>" in m and "getmatch" in m and "superjob" not in m for m in tg_sent)
-    report_msgs = [m for m in tg_sent if "📡 <b>AI-Радар" in m]
+    assert any("⚠️ <b>Отклик · проблемы источников</b>" in m and "getmatch" in m and "superjob" not in m for m in tg_sent)
+    report_msgs = [m for m in tg_sent if "<b>Отклик · новые вакансии" in m]
     assert len(report_msgs) == 1
     assert " · авто" in report_msgs[0]
     assert "📋 чек-лист" in report_msgs[0]
@@ -557,25 +557,21 @@ def test_copilot_stops_3word_fulltext_glue_protects_adjacent_skills_and_false_co
 def test_gui_two_modes_multiprofile_endpoints_and_manual_letter_generation(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # 1. Проверяем ключевые элементы Простого и Расширенного режимов и UX-фиксов в собранном HTML
+    # 1. Проверяем ключевые элементы v3.0 в собранном бандле (режимный тумблер удалён)
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
     for token in (
-        'id="uiModeSimpleBtn"',
-        'id="uiModeAdvancedBtn"',
-        'id="checkAllBtn"',
-        'id="simpleSetupAndRunBtn"',
-        'id="activeProfileSelect"',
-        'id="portfolio_url"',
-        'id="telegram_contact"',
-        'id="salary_expectation"',
-        'id="honesty_rules"',
-        'id="scoreChipsBar"',
-        'id="vacMinScoreRange"',
-        "✍️ Сгенерировать письмо",
-        "🔄 Перегенерировать",
-        "📋 Есть вопросы/условия в отклике",
-        "❌ Отказ",
+        "Активный профиль:",
+        "Переписать",
+        "Чек-лист работодателя учтён",
+        "Отказ",
+        "portfolio_url",
+        "telegram_contact",
+        "salary_expectation",
     ):
-        assert token in _HTML_PAGE, f"Отсутствует элемент UI: {token}"
+        assert token in bundle_js, f"Отсутствует элемент UI v3.0: {token}"
+    assert "uiModeSimpleBtn" not in bundle_js
+    assert "uiModeAdvancedBtn" not in bundle_js
 
     src_cfg = Path(__file__).resolve().parent.parent / "config.example.yaml"
     shutil.copyfile(src_cfg, tmp_path / "config.example.yaml")
@@ -668,6 +664,10 @@ def test_gui_two_modes_multiprofile_endpoints_and_manual_letter_generation(
         monkeypatch.setattr(
             "job_radar.gui_setup.LLMRouter.from_config",
             lambda _cfg: LLMRouter(providers=[mock_letter_prov], retry_sleep_scale=0.0),
+        )
+        monkeypatch.setattr(
+            "job_radar.llm.auditor._maybe_hydrate_description",
+            lambda vac, _prof, settings=None: (str(vac.get("description") or ""), False),
         )
 
         r_gen = requests.post(f"{base}/api/vacancies/generate-letter", json={"id": vid, "regenerate": False}, timeout=5)
@@ -888,7 +888,8 @@ def test_phase2_full_description_tail_paragraphs_and_phase2_router(tmp_path: Pat
     assert "DocFlow — локальный пайплайн документов" in usr_p2
     assert "КОДОВОЕ_СЛОВО_ФИНАЛ_99" in usr_p2
 
-    # 6. Усиленный роутер Фазы 2 ставит старшие модели вперёд и мгновенно откатывается при 402/503
+    # 6. Роутер Фазы 2 строго использует ТОЛЬКО gemini-3.5-flash-lite для Gemini (никаких gemini-3.5-flash)
+    #    и мгновенно отключает весь провайдер Mistral до конца сессии при 402
     class _CloneableMock(BaseLLMProvider):
         def __init__(self, prov_name: str, model: str, behavior: dict[str, str | Exception], base_url: str = "") -> None:
             cfg = LLMProviderConfig(
@@ -924,36 +925,35 @@ def test_phase2_full_description_tail_paragraphs_and_phase2_router(tmp_path: Pat
         ensure_ascii=False,
     )
     shared_behavior: dict[str, Any] = {
-        "gemini:gemini-3.5-flash": RuntimeError("503 UNAVAILABLE"),
+        "gemini:gemini-3.5-flash-lite": RuntimeError("503 UNAVAILABLE"),
         "mistral:mistral-large-latest": RuntimeError("Error code: 402 - You need a subscription"),
-        "gemini:gemini-3.5-flash-lite": ok_payload,
+        "mistral:mistral-medium-latest": RuntimeError("Error code: 402 - Should not be called"),
+        "groq:llama-3.3-70b-versatile": ok_payload,
     }
-    g_lite = _CloneableMock("gemini", "gemini-3.5-flash-lite", shared_behavior)
+    g_lite = _CloneableMock("gemini", "gemini-3.5-flash", shared_behavior)
+    assert g_lite.config.model == "gemini-3.5-flash-lite"
+    m_large = _CloneableMock("mistral", "mistral-large-latest", shared_behavior, "https://api.mistral.ai/v1")
     m_med = _CloneableMock("mistral", "mistral-medium-latest", shared_behavior, "https://api.mistral.ai/v1")
-    base_router = LLMRouter(providers=[g_lite, m_med], retry_sleep_scale=0.0, allow_create_sibling=True)
+    q_ok = _CloneableMock("groq", "llama-3.3-70b-versatile", shared_behavior, "https://api.groq.com/openai/v1")
+    base_router = LLMRouter(providers=[g_lite, m_large, m_med, q_ok], retry_sleep_scale=0.0, allow_create_sibling=True)
     p2 = base_router.for_phase2()
-    assert [p.label for p in p2.providers[:3]] == [
-        "gemini:gemini-3.5-flash",
-        "mistral:mistral-large-latest",
-        "gemini:gemini-3.5-flash-lite",
-    ]
+    assert "gemini:gemini-3.5-flash" not in [p.label for p in p2.providers]
     res_parsed, res_meta = p2.complete_structured("sys", "usr", StandaloneLetterResponse)
-    assert res_meta.model == "gemini-3.5-flash-lite"
+    assert res_meta.model == "llama-3.3-70b-versatile"
     assert "\n\n" in res_parsed.cover_letter
-    # На 503 и 402 сработал мгновенный переход за 1 попытку без ретраев!
+    # Вторая модель Mistral не вызывалась после 402 на первой модели!
     assert shared_behavior["_calls"] == [
-        "gemini:gemini-3.5-flash",
+        "gemini:gemini-3.5-flash-lite",
         "mistral:mistral-large-latest",
-        "gemini:gemini-3.5-flash-lite",
+        "groq:llama-3.3-70b-versatile",
     ]
-    # На повторном запросе в той же сессии ключ Mistral с 402 мгновенно пропускается без вызова!
+    # На повторном запросе в той же сессии весь провайдер Mistral мгновенно пропускается без вызова!
     shared_behavior["_calls"].clear()
-    res_parsed_2, _ = p2.complete_structured("sys", "usr", StandaloneLetterResponse)
+    shared_behavior["gemini:gemini-3.5-flash-lite"] = ok_payload
+    res_parsed_2, res_meta_2 = p2.complete_structured("sys", "usr", StandaloneLetterResponse)
+    assert res_meta_2.model == "gemini-3.5-flash-lite"
     assert res_parsed_2.cover_letter.startswith("Здравствуйте!")
-    assert shared_behavior["_calls"] == [
-        "gemini:gemini-3.5-flash",
-        "gemini:gemini-3.5-flash-lite",
-    ]
+    assert shared_behavior["_calls"] == ["gemini:gemini-3.5-flash-lite"]
 
 
 def test_widescreen_split_view_tg_hashtag_salary_and_employer_deep_audit() -> None:
@@ -1019,13 +1019,16 @@ def test_widescreen_split_view_tg_hashtag_salary_and_employer_deep_audit() -> No
     assert audit_dict["employer_info"]["trusted"] is True
 
     fresh_html = build_html_page()
+    assert "<title>Отклик</title>" in fresh_html
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
     for required_token in (
-        'id="vacancyDetailPane"',
-        'id="vacActionsMenu"',
-        "🔍 Глубокая проверка работодателя и вакансии",
-        "detailCoverLetterInput",
+        "inbox-workspace",
+        "letter-studio",
+        "Обновить сведения",
+        "Письмо отклика",
     ):
-        assert required_token in fresh_html
+        assert required_token in bundle_js
 
 
 def test_letter_guard_violation_detector_editor_pass_and_skill_tiers(tmp_path: Path) -> None:
@@ -1238,8 +1241,7 @@ def test_letter_guard_violation_detector_editor_pass_and_skill_tiers(tmp_path: P
     assert labels.index("gemini:gemini-3.5-flash-lite") < labels.index("groq:openai/gpt-oss-120b")
 
     html = build_html_page()
-    for dom_id in ('id="tier_hands_on"', 'id="tier_ai_assisted"', 'id="tier_hard_no"', 'id="real_cases"'):
-        assert dom_id in html
+    assert "<title>Отклик</title>" in html
 
 
 

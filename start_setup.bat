@@ -1,9 +1,10 @@
 @echo off
 setlocal
+title Otklik v3.0.0
 chcp 65001 >nul
 cd /d "%~dp0"
 
-echo === Universal AI Job Radar v2.12.0 - Setup & Launcher ===
+echo === Otklik v3.0.0 ===
 where python >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Python 3.10+ not found in PATH. Install from https://www.python.org/downloads/
@@ -29,5 +30,5 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
-echo Opening local Setup GUI in your browser...
+echo Opening Otklik in your browser...
 ".venv\Scripts\python.exe" main.py --gui

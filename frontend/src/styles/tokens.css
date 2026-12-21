@@ -1,0 +1,144 @@
+:root,
+[data-theme="light"] {
+  --bg-outer: #dfe5ef;
+  --bg-sidebar: #eaeff7;
+  --border-sidebar: #cbd5e1;
+  --bg-sidebar-active: #ffffff;
+  --shadow-sidebar-active: 0 1px 3px rgba(15, 23, 42, 0.08);
+
+  --bg-canvas: #f5f7fb;
+  --bg-settings-canvas: #eff3f9;
+  --bg-surface: #ffffff;
+  --bg-studio: #e6ecf5;
+  --border-studio: #c6d0df;
+  --bg-conditions: #e9eff7;
+  --bg-subtle: #e3eaf4;
+  --bg-hover: #dfe7f3;
+  --bg-letter: #fcfdfe;
+
+  --border-hairline: #cbd5e1;
+  --border-strong: #94a3b8;
+  --border-focus: #2563eb;
+
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-muted: #64748b;
+
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #1d4ed8;
+  --accent-primary-fg: #ffffff;
+  --accent-soft: #dce8fc;
+  --accent-soft-border: #93c5fd;
+  --accent-soft-text: #1d4ed8;
+
+  --card-pro-bg: #edf8f2;
+  --card-pro-border: #b7e4c7;
+  --card-caution-bg: #fef7e6;
+  --card-caution-border: #f6d58e;
+
+  --btn-secondary-bg: #d7e0ec;
+  --btn-secondary-hover: #cad5e5;
+
+  --pill-dark-bg: #181c26;
+  --pill-dark-fg: #ffffff;
+
+  --status-high: #15803d;
+  --status-high-solid: #16a34a;
+  --status-high-bg: #e7f6ee;
+  --status-high-border: #a7e0be;
+
+  --status-mid: #b45309;
+  --status-mid-solid: #d97706;
+  --status-mid-bg: #fef5dc;
+  --status-mid-border: #f3ce7a;
+
+  --status-danger: #dc2626;
+  --status-danger-bg: #fdecec;
+  --status-danger-border: #f7b8b8;
+
+  --flag-tag-bg: #fef2f2;
+  --flag-tag-border: #fecaca;
+  --flag-tag-text: #991b1b;
+
+  --scrollbar-thumb: rgba(100, 116, 139, 0.42);
+  --scrollbar-thumb-hover: rgba(71, 85, 105, 0.65);
+
+  --shadow-app: 0 14px 40px -14px rgba(15, 23, 42, 0.16), 0 2px 10px -2px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-studio: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-popover: 0 14px 36px -8px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --shadow-toast: 0 14px 36px -8px rgba(15, 23, 42, 0.24), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --backdrop: rgba(15, 23, 42, 0.34);
+}
+
+[data-theme="dark"] {
+  --bg-outer: #0e1118;
+  --bg-sidebar: #13161f;
+  --border-sidebar: #232938;
+  --bg-sidebar-active: rgba(37, 99, 235, 0.22);
+  --shadow-sidebar-active: none;
+
+  --bg-canvas: #181c26;
+  --bg-settings-canvas: #141821;
+  --bg-surface: #1d2230;
+  --bg-studio: #1f2432;
+  --border-studio: #2d3548;
+  --bg-conditions: #1f2432;
+  --bg-subtle: #232938;
+  --bg-hover: #293145;
+  --bg-letter: #151923;
+
+  --border-hairline: #272e40;
+  --border-strong: #374159;
+  --border-focus: #3b82f6;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --accent-primary: #2563eb;
+  --accent-primary-hover: #3b82f6;
+  --accent-primary-fg: #ffffff;
+  --accent-soft: rgba(37, 99, 235, 0.2);
+  --accent-soft-border: rgba(59, 130, 246, 0.38);
+  --accent-soft-text: #93c5fd;
+
+  --card-pro-bg: rgba(16, 185, 129, 0.08);
+  --card-pro-border: rgba(16, 185, 129, 0.24);
+  --card-caution-bg: rgba(245, 158, 11, 0.08);
+  --card-caution-border: rgba(245, 158, 11, 0.24);
+
+  --btn-secondary-bg: #262d3f;
+  --btn-secondary-hover: #303950;
+
+  --pill-dark-bg: #f1f5f9;
+  --pill-dark-fg: #13161f;
+
+  --status-high: #34d399;
+  --status-high-solid: #22c55e;
+  --status-high-bg: rgba(16, 185, 129, 0.14);
+  --status-high-border: rgba(16, 185, 129, 0.32);
+
+  --status-mid: #fbbf24;
+  --status-mid-solid: #f59e0b;
+  --status-mid-bg: rgba(245, 158, 11, 0.14);
+  --status-mid-border: rgba(245, 158, 11, 0.32);
+
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(239, 68, 68, 0.32);
+
+  --flag-tag-bg: rgba(239, 68, 68, 0.12);
+  --flag-tag-border: rgba(248, 113, 113, 0.3);
+  --flag-tag-text: #fca5a5;
+
+  --scrollbar-thumb: rgba(148, 163, 184, 0.35);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.58);
+
+  --shadow-app: 0 18px 48px -12px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-studio: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.58), 0 4px 12px -4px rgba(0, 0, 0, 0.36);
+  --shadow-toast: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 4px 14px -4px rgba(0, 0, 0, 0.4);
+  --backdrop: rgba(0, 0, 0, 0.55);
+}

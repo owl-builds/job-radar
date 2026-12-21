@@ -14,7 +14,6 @@ import requests
 
 from job_radar.config_schema import FilterConfig, LLMProviderConfig, ProfileConfig, load_runtime_settings
 from job_radar.gui_setup import (
-    _HTML_PAGE,
     GuiFormState,
     create_setup_server,
     load_gui_state,
@@ -340,12 +339,14 @@ def test_tg_catalog_discovers_channels_for_different_professions_and_filters_dea
 def test_gui_single_button_background_ai_setup_progress_and_channels_api(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # 1. В HTML нет #reviewBtn, есть единая кнопка #importResumeBtn и блок прогресса #aiProgressBox
-    assert 'id="reviewBtn"' not in _HTML_PAGE
-    assert 'id="importResumeBtn"' in _HTML_PAGE
-    assert 'id="aiProgressBox"' in _HTML_PAGE
-    assert 'id="matchTgBtn"' in _HTML_PAGE
-    assert 'id="expandTgBtn"' in _HTML_PAGE
+    # 1. Проверяем собранный бандл v3.0: загрузка резюме и подбор Telegram-каналов
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Загрузить резюме" in bundle_js
+    assert "/api/ai-setup/start" in bundle_js
+    assert "/api/tg-channels/start" in bundle_js
+    assert "Подобрать под профиль" in bundle_js
+    assert "Расширить список" in bundle_js
 
     src_cfg = Path(__file__).resolve().parent.parent / "config.example.yaml"
     (tmp_path / "config.example.yaml").write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")

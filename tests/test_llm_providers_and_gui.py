@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import threading
@@ -23,7 +22,6 @@ from job_radar.config_schema import (
     load_runtime_settings,
 )
 from job_radar.gui_setup import (
-    _HTML_PAGE,
     PROVIDER_MODELS,
     PROVIDER_PRESETS,
     _clean_error_for_ui,
@@ -184,19 +182,16 @@ def test_llm_providers_config_yaml_roundtrip_and_legacy_fallback(
 
 
 def test_deprecated_gemini_25_models_removed_and_503_priority_preserved() -> None:
-    # Снятые с поддержки модели gemini-2.5-flash и gemini-2.5-flash-lite удалены из дефолтов Gemini
+    # Для Gemini разрешена строго только модель gemini-3.5-flash-lite
     assert "gemini-2.5-flash" not in DEFAULT_GEMINI_FALLBACKS
     assert "gemini-2.5-flash-lite" not in DEFAULT_GEMINI_FALLBACKS
-    assert DEFAULT_GEMINI_FALLBACKS == ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+    assert DEFAULT_GEMINI_FALLBACKS == ("gemini-3.5-flash-lite",)
 
     gem_catalog_models = LLM_PROVIDER_CATALOG["gemini"]["models"]
-    assert "gemini-2.5-flash" not in gem_catalog_models
-    assert "gemini-2.5-flash-lite" not in gem_catalog_models
-    assert gem_catalog_models == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    assert gem_catalog_models == ["gemini-3.5-flash-lite"]
 
     gem_gui_models = PROVIDER_MODELS["Google Gemini (бесплатно)"]
-    assert "gemini-2.5-flash" not in gem_gui_models
-    assert "gemini-2.5-flash-lite" not in gem_gui_models
+    assert gem_gui_models == ["gemini-3.5-flash-lite"]
 
     # Устаревшая llama-3.3-70b-versatile удалена из дефолтного пресета Groq
     assert "llama-3.3-70b-versatile" not in LLM_PROVIDER_CATALOG["groq"]["models"]
@@ -306,14 +301,9 @@ def test_fetch_live_models_gemini_openai_and_error_safety(monkeypatch: pytest.Mo
 
     monkeypatch.setattr("job_radar.llm.router.requests.get", _fake_get)
 
-    # 1. Gemini: только generateContent без embedding/imagen/veo/tts/aqa, flash-lite/flash первыми
+    # 1. Gemini: разрешена строго только gemini-3.5-flash-lite
     gem_models = fetch_live_models("gemini", "good_gem_key")
-    assert gem_models == [
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.0-flash",
-        "gemini-2.5-pro",
-    ]
+    assert gem_models == ["gemini-3.5-flash-lite"]
     assert "generativelanguage.googleapis.com/v1beta/models?key=good_gem_key" in calls[0][0]
 
     # 2. Groq (OpenAI-compatible): Bearer-токен, фильтрация не-чат моделей, приоритет 70b > 32b > 8b > instruct
@@ -658,40 +648,32 @@ def test_gui_multi_llm_save_test_endpoint_links_and_js_syntax(
     for prov_key, (url, text) in expected_links.items():
         assert LLM_PROVIDER_CATALOG[prov_key]["key_url"] == url
         assert LLM_PROVIDER_CATALOG[prov_key]["key_link_text"] == text
-        assert url in _HTML_PAGE
-        assert text in _HTML_PAGE
 
     for local_key in ("ollama", "custom"):
         assert LLM_PROVIDER_CATALOG[local_key]["key_url"] == ""
         assert "Google AI Studio" not in LLM_PROVIDER_CATALOG[local_key]["key_link_text"]
         assert "локальный или кастомный endpoint" in LLM_PROVIDER_CATALOG[local_key]["key_link_text"]
 
-    # Проверяем элементы управления карточками и автосохранение в runAiSetup
-    assert 'id="llmProvidersList"' in _HTML_PAGE
-    assert 'id="addLlmProviderBtn"' in _HTML_PAGE
-    assert "📋 Клонировать" in _HTML_PAGE
-    assert "🔄 Список моделей" in _HTML_PAGE
-    assert "🔌 Проверить" in _HTML_PAGE
-    assert "auto_switched_model" in _HTML_PAGE
-    assert "🗑 Удалить" in _HTML_PAGE
-    assert "#1 Основной LLM" in _HTML_PAGE
-    assert "Резервный LLM" in _HTML_PAGE
-
-    match = re.search(r"<script>([\s\S]*?)</script>", _HTML_PAGE)
-    assert match is not None
-    js_code = match.group(1)
-
-    ai_fn_match = re.search(r"async function runAiSetup\([\s\S]*?\n\}", js_code)
-    assert ai_fn_match is not None
-    ai_fn = ai_fn_match.group(0)
-    assert 0 <= ai_fn.find("await saveSettings(false)") < ai_fn.find('postJson("/api/ai-setup/start"')
+    # Проверяем собранный бандл v3.0: управление провайдерами LLM и проверка соединения без эмодзи
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    js_assets = list((web_dist / "assets").glob("*.js"))
+    assert js_assets
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in js_assets)
+    for marker in (
+        "Ключи и Telegram",
+        "Проверить ключи",
+        "Добавить резерв",
+        "auto_switched_model",
+        "/api/test-llm",
+        "/api/llm-models",
+    ):
+        assert marker in bundle_js, f"Не найден элемент LLM UI v3.0: {marker}"
 
     node_bin = shutil.which("node")
     if node_bin:
-        js_file = tmp_path / "gui_llm_check.js"
-        js_file.write_text(js_code, encoding="utf-8")
-        proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True, check=False)
-        assert proc.returncode == 0, f"SyntaxError в клиентском JS:\n{proc.stderr}"
+        for asset in js_assets:
+            proc = subprocess.run([node_bin, "--check", str(asset)], capture_output=True, text=True, check=False)
+            assert proc.returncode == 0, f"SyntaxError в клиентском JS ({asset.name}):\n{proc.stderr}"
 
     # 2. HTTP-тест сохранения нескольких карточек (/api/save) и проверки подключения (/api/test-llm)
     test_calls: list[dict[str, Any]] = []
@@ -725,7 +707,7 @@ def test_gui_multi_llm_save_test_endpoint_links_and_js_syntax(
         lambda prov, key, base_url="", timeout=8.0: (
             ["qwen/qwen3-32b", "llama-3.1-8b-instant"]
             if prov == "groq" and key == "groq_secret_1"
-            else (["gemini-3.5-flash-lite", "gemini-3.5-flash"] if prov == "gemini" and key else [])
+            else (["gemini-3.5-flash-lite"] if prov == "gemini" and key else [])
         ),
     )
 
@@ -879,3 +861,113 @@ def test_gui_multi_llm_save_test_endpoint_links_and_js_syntax(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_router_strict_gemini_flash_lite_mistral_402_provider_kill_and_groq_413_zero_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from job_radar.llm.router import reset_session_dead_keys
+
+    reset_session_dead_keys()
+
+    # 1. Строго gemini-3.5-flash-lite: любая другая модель Gemini нормализуется в gemini-3.5-flash-lite
+    entry = LLMProviderEntry(id="primary", provider="gemini", model="gemini-3.5-flash", api_key_env="GEMINI_API_KEY")
+    assert entry.model == "gemini-3.5-flash-lite"
+    assert entry.to_provider_config().model == "gemini-3.5-flash-lite"
+
+    # 2. Mistral 401/402 отключает ВЕСЬ провайдер с первой же модели (вторая модель Mistral не вызывается!),
+    #    а Groq при 413 НЕ спит (0 вызовов time.sleep) и мгновенно переключается на модель с большим контекстом
+    #    со сжатым системным и пользовательским промптом!
+    sleep_calls: list[float] = []
+    monkeypatch.setattr("job_radar.llm.router.time.sleep", lambda s: sleep_calls.append(float(s)))
+    monkeypatch.setattr(
+        "job_radar.llm.router.fetch_live_models",
+        lambda prov, key, base_url="", timeout=8.0: (
+            ["llama-3.3-70b-versatile", "allam-2-7b"] if prov == "groq" else []
+        ),
+    )
+
+    call_trace: list[tuple[str, int, int]] = []
+
+    class _TrackedOAIProvider(BaseLLMProvider):
+        def __init__(self, prov_name: str, model: str, api_key: str, base_url: str) -> None:
+            cfg = LLMProviderConfig(
+                provider="openai_compatible",
+                provider_name=prov_name,
+                model=model,
+                base_url=base_url,
+                rpm_limit=0,
+                max_retries=3,
+            )
+            super().__init__(cfg, api_key=api_key)
+
+        def clone_for_model(
+            self, model: str, *, temperature: float | None = None, max_retries: int = 1
+        ) -> BaseLLMProvider | None:
+            return _TrackedOAIProvider(self.config.provider_name, model, self.api_key, self.config.base_url)
+
+        def complete_json(self, system_prompt: str, user_prompt: str) -> LLMCallResult:
+            tag = f"{self.config.provider_name}:{self.config.model}"
+            call_trace.append((tag, len(system_prompt), len(user_prompt)))
+            if self.config.provider_name == "mistral":
+                if self.config.model == "mistral-large-latest":
+                    raise RuntimeError("Error code: 402 - You need a subscription to access this API.")
+                raise AssertionError("Вторая модель Mistral НЕ должна вызываться после 401/402 первой модели!")
+            if self.config.provider_name == "groq":
+                if self.config.model == "openai/gpt-oss-120b":
+                    raise RuntimeError("Error code: 413 - Request Entity Too Large (TPM limit exceeded)")
+                assert len(system_prompt) <= 2300, "Системный промпт должен быть сжат при 413"
+                assert len(user_prompt) <= 3600, "Пользовательский промпт должен быть сжат при 413"
+                assert "ЭТАЛОННЫЕ ПРИМЕРЫ" not in system_prompt
+                assert "КОД_ПРОВЕРКИ_ХВОСТ" in user_prompt
+                return LLMCallResult(
+                    raw_text=json.dumps({"ok": True, "source": f"{tag}:compacted"}),
+                    model=self.config.model,
+                    provider=self.config.provider_name,
+                )
+            raise AssertionError(f"Unexpected provider {tag}")
+
+    p_mis_large = _TrackedOAIProvider("mistral", "mistral-large-latest", "mis_k1", "https://api.mistral.ai/v1")
+    p_mis_med = _TrackedOAIProvider("mistral", "mistral-medium-latest", "mis_k2", "https://api.mistral.ai/v1")
+    p_groq_120 = _TrackedOAIProvider("groq", "openai/gpt-oss-120b", "groq_k1", "https://api.groq.com/openai/v1")
+
+    router = LLMRouter(
+        providers=[p_mis_large, p_mis_med, p_groq_120],
+        retry_sleep_scale=1.0,
+        allow_create_sibling=True,
+    )
+
+    long_sys = (
+        "Ты строгий ассистент оценки вакансий.\n" + ("Правило качества оценки. " * 120)
+        + "\nЭТАЛОННЫЕ ПРИМЕРЫ:\n" + ("Длинный пример отклика. " * 250)
+        + "\nФОРМАТ ОТВЕТА: строго JSON {\"ok\": true, \"source\": \"...\"}."
+    )
+    long_usr = (
+        "ПРОФИЛЬ КАНДИДАТА:\nPython, SQL, автоматизация.\n"
+        + "\nКАЛИБРОВКА ПО ПРОШЛЫМ РЕШЕНИЯМ:\n" + ("Старая вакансия и длинный разбор. " * 220)
+        + "\nПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ:\nИщем специалиста по данным.\n"
+        + ("Подробности задач и условий работы в компании. " * 180)
+        + "\nВ конце отклика напишите КОД_ПРОВЕРКИ_ХВОСТ."
+    )
+
+    parsed, res = router.complete_structured(long_sys, long_usr, _PingSchema)
+    assert parsed.ok is True
+    assert parsed.source == "groq:llama-3.3-70b-versatile:compacted"
+    assert res.model == "llama-3.3-70b-versatile"
+    assert sleep_calls == [], f"При 402 и 413 не должно быть ни одного sleep! Было: {sleep_calls}"
+    assert [c[0] for c in call_trace] == [
+        "mistral:mistral-large-latest",
+        "groq:openai/gpt-oss-120b",
+        "groq:llama-3.3-70b-versatile",
+    ]
+
+    # Повторный запрос в той же сессии: ОБЕ модели Mistral мгновенно пропускаются без сетевых вызовов!
+    call_trace.clear()
+    parsed2, _ = router.complete_structured(long_sys, long_usr, _PingSchema)
+    assert parsed2.ok is True
+    assert [c[0] for c in call_trace] == [
+        "groq:openai/gpt-oss-120b",
+        "groq:llama-3.3-70b-versatile",
+    ]
+    assert sleep_calls == []
+    reset_session_dead_keys()

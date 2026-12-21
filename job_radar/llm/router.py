@@ -41,11 +41,9 @@ class RouterUsageStats:
     output_tokens: int = 0
 
 
-# Актуальные рабочие модели Gemini (снятые с поддержки gemini-2.5-flash / gemini-2.5-flash-lite удалены)
-DEFAULT_GEMINI_FALLBACKS = (
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
-)
+# Для провайдера Gemini разрешена строго только модель gemini-3.5-flash-lite (с ротацией по всем ключам GEMINI_API_KEY)
+ALLOWED_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_FALLBACKS = (ALLOWED_GEMINI_MODEL,)
 
 _GEMINI_EXCLUDED_TOKENS = ("embedding", "imagen", "veo", "tts", "aqa")
 _OPENAI_EXCLUDED_TOKENS = (
@@ -63,6 +61,7 @@ _OPENAI_EXCLUDED_TOKENS = (
     "orpheus",
     "saba",
     "vision",
+    "allam",
 )
 
 
@@ -83,11 +82,11 @@ def _gemini_model_sort_key(model_id: str) -> tuple[int, int, int, int, int, str]
 
 
 def _openai_chat_sort_key(model_id: str) -> tuple[int, int, str]:
-    """Сортирует OpenAI-compatible чат-модели с приоритетом 70b/large/medium > 32b/small > 8b > instruct/chat."""
+    """Сортирует OpenAI-compatible чат-модели с приоритетом 70b/large/medium > 32b/27b/20b/small > 8b > instruct/chat."""
     low = model_id.lower()
-    if "70b" in low or "mistral-large" in low or "mistral-medium" in low:
+    if "70b" in low or "120b" in low or "mistral-large" in low or "mistral-medium" in low:
         tier = 0
-    elif "32b" in low or "mistral-small" in low or "open-mistral-nemo" in low:
+    elif "32b" in low or "27b" in low or "20b" in low or "mistral-small" in low or "open-mistral-nemo" in low:
         tier = 1
     elif "8b" in low:
         tier = 2
@@ -97,8 +96,12 @@ def _openai_chat_sort_key(model_id: str) -> tuple[int, int, str]:
         tier = 4
     else:
         tier = 5
-    # Модели с explicit free / instant / versatile / latest внутри одного тира идут чуть выше
-    bonus = 0 if any(tok in low for tok in ("instant", "versatile", "instruct", "chat", "free", "latest")) else 1
+    # Модели с explicit free / instant / versatile / latest / qwen внутри одного тира идут чуть выше
+    bonus = (
+        0
+        if any(tok in low for tok in ("instant", "versatile", "instruct", "chat", "free", "latest", "qwen"))
+        else 1
+    )
     return (tier, bonus, low)
 
 
@@ -157,8 +160,9 @@ def fetch_live_models(
                     seen.add(model_id)
                     result.append(model_id)
 
-            result.sort(key=_gemini_model_sort_key)
-            return result
+            if not result:
+                return []
+            return [ALLOWED_GEMINI_MODEL]
 
         # OpenAI-compatible провайдеры: groq, openrouter, openai, deepseek, ollama, custom
         resolved_url = (base_url or "").strip() or default_base_url_for_provider(kind)
@@ -213,13 +217,80 @@ def fetch_live_models(
 
 
 def _gemini_sibling_model(model: str) -> str | None:
-    """Возвращает соседнюю актуальную модель Gemini (gemini-3.5-flash-lite <-> gemini-3.5-flash)."""
-    clean = (model or "").strip()
-    if clean == "gemini-3.5-flash-lite":
-        return "gemini-3.5-flash"
-    if clean == "gemini-3.5-flash":
-        return "gemini-3.5-flash-lite"
+    """Для Gemini разрешена строго только gemini-3.5-flash-lite — соседние модели отключены."""
     return None
+
+
+def is_payload_too_large_error(exc: Exception | str) -> bool:
+    """Определяет HTTP 413 / превышение лимита входного контекста или размера одного запроса."""
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    return (
+        "413" in raw
+        or "payload too large" in low
+        or "request entity too large" in low
+        or "request too large" in low
+        or "reduce the length of the messages" in low
+        or "context_length_exceeded" in low
+        or "maximum context length" in low
+    )
+
+
+def compact_prompts_for_payload_limit(system_prompt: str, user_prompt: str) -> tuple[str, str]:
+    """Компактно сжимает длинные системный и пользовательский промпты при HTTP 413 (отсекает few-shot хвосты)."""
+    sys_text = (system_prompt or "").strip()
+    for marker in (
+        "ЭТАЛОННЫЕ ПРИМЕРЫ",
+        "ПРИМЕРЫ ХОРОШИХ",
+        "ПРИМЕРЫ ОТКЛИКОВ",
+        "FEW-SHOT",
+        "КАЛИБРОВОЧНЫЕ ПРИМЕРЫ",
+    ):
+        if marker in sys_text:
+            head, tail = sys_text.split(marker, 1)
+            json_tail = ""
+            for j_mark in ("ФОРМАТ ОТВЕТА", "ВЕРНИ СТРОГО JSON", "JSON-СХЕМА"):
+                if j_mark in tail:
+                    json_tail = f"\n\n{j_mark}{tail.split(j_mark, 1)[1]}"
+                    break
+            sys_text = f"{head.rstrip()}{json_tail}".strip()
+            break
+
+    if len(sys_text) > 2200:
+        sys_text = f"{sys_text[:1450]}\n\n...[правила сокращены]...\n\n{sys_text[-650:]}"
+
+    usr_text = (user_prompt or "").strip()
+    for fs_marker in (
+        "КАЛИБРОВКА ПО ПРОШЛЫМ РЕШЕНИЯМ",
+        "ЭТАЛОННЫЕ ПИСЬМА КАНДИДАТА",
+        "ПРЕЦЕДЕНТЫ ОЦЕНКИ",
+    ):
+        if fs_marker in usr_text:
+            before_fs, after_fs = usr_text.split(fs_marker, 1)
+            preserved_tail = ""
+            for vac_marker in (
+                "ПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ",
+                "СПИСОК ВАКАНСИЙ",
+                "ВАКАНСИЯ:",
+                "ОПИСАНИЕ ВАКАНСИИ",
+            ):
+                if vac_marker in after_fs:
+                    preserved_tail = f"\n\n{vac_marker}{after_fs.split(vac_marker, 1)[1]}"
+                    break
+            usr_text = f"{before_fs.rstrip()}{preserved_tail}".strip()
+
+    desc_marker = "ПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ"
+    if desc_marker in usr_text and len(usr_text) > 3400:
+        head_part, desc_part = usr_text.split(desc_marker, 1)
+        if len(desc_part) > 1500:
+            desc_compact = f"{desc_part[:850]}\n\n...[описание сжато]...\n\n{desc_part[-600:]}"
+        else:
+            desc_compact = desc_part
+        usr_text = f"{head_part[:1800]}\n\n{desc_marker}{desc_compact}"
+    elif len(usr_text) > 3400:
+        usr_text = f"{usr_text[:1900]}\n\n...[контекст сжат для лимита модели]...\n\n{usr_text[-1300:]}"
+
+    return sys_text, usr_text
 
 
 def _classify_error(exc: Exception) -> tuple[bool, bool, bool, bool, int]:
@@ -304,6 +375,7 @@ def classify_dead_key_error(exc: Exception | str) -> tuple[bool, str]:
         or "need a subscription" in low
         or "insufficient_balance" in low
         or "insufficient balance" in low
+        or "billing_no_api_budget" in low
     ):
         return True, "402"
     if (
@@ -326,17 +398,19 @@ def mark_dead_api_key(
     base_url: str = "",
     scope_id: str = "",
     model: str = "",
+    mark_whole_provider: bool = True,
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> dict[str, str] | None:
-    """Помечает конкретный API-ключ провайдера мёртвым (401/402) до конца сессии/запуска."""
+    """Помечает API-ключ и (при необходимости) весь провайдер мёртвым (401/402) до конца сессии."""
     clean_key = (api_key or "").strip()
-    if not clean_key:
-        return None
     is_dead, code = classify_dead_key_error(exc)
     if not is_dead:
         return None
+    if not clean_key and not mark_whole_provider:
+        return None
     kind = infer_provider_kind(provider, base_url)
     scope = _dead_key_scope(kind, base_url, scope_id)
+    prov_bucket = scope if kind == "custom" else ""
     reason = short_llm_error_ru(exc)
     info = {
         "code": code,
@@ -346,7 +420,10 @@ def mark_dead_api_key(
     }
     store = target_store if target_store is not None else _SESSION_DEAD_KEYS
     with _DEAD_KEYS_LOCK:
-        store[(kind, scope, clean_key)] = info
+        if clean_key:
+            store[(kind, scope, clean_key)] = info
+        if mark_whole_provider:
+            store[("__provider__", kind, prov_bucket)] = info
     return info
 
 
@@ -358,17 +435,18 @@ def clear_dead_api_key(
     scope_id: str = "",
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> None:
-    """Снимает пометку мёртвого ключа (например, после успешной проверки обновлённого ключа)."""
+    """Снимает пометку мёртвого ключа и провайдера (например, после успешной проверки обновлённого ключа)."""
     clean_key = (api_key or "").strip()
-    if not clean_key:
-        return
     kind = infer_provider_kind(provider, base_url)
     scope = _dead_key_scope(kind, base_url, scope_id)
+    prov_bucket = scope if kind == "custom" else ""
     store = target_store if target_store is not None else _SESSION_DEAD_KEYS
     with _DEAD_KEYS_LOCK:
-        for k in parse_api_keys(clean_key) or [clean_key]:
-            store.pop((kind, scope, k), None)
-            store.pop((kind, kind, k), None)
+        store.pop(("__provider__", kind, prov_bucket), None)
+        if clean_key:
+            for k in parse_api_keys(clean_key) or [clean_key]:
+                store.pop((kind, scope, k), None)
+                store.pop((kind, kind, k), None)
 
 
 def get_dead_api_key_info(
@@ -379,17 +457,21 @@ def get_dead_api_key_info(
     scope_id: str = "",
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> dict[str, str] | None:
-    """Возвращает информацию о мёртвом ключе (401/402), если все переданные ключи провайдера мертвы."""
-    clean_key = (api_key or "").strip()
-    if not clean_key:
-        return None
+    """Возвращает информацию о мёртвом провайдере/ключе (401/402), если весь провайдер или все его ключи мертвы."""
     kind = infer_provider_kind(provider, base_url)
     scope = _dead_key_scope(kind, base_url, scope_id)
+    prov_bucket = scope if kind == "custom" else ""
     store = target_store if target_store is not None else _SESSION_DEAD_KEYS
-    keys = parse_api_keys(clean_key) if kind == "gemini" else [clean_key]
-    if not keys:
-        return None
+    clean_key = (api_key or "").strip()
     with _DEAD_KEYS_LOCK:
+        prov_dead = store.get(("__provider__", kind, prov_bucket))
+        if prov_dead is not None:
+            return dict(prov_dead)
+        if not clean_key:
+            return None
+        keys = parse_api_keys(clean_key) if kind == "gemini" else [clean_key]
+        if not keys:
+            return None
         infos = [store.get((kind, scope, k)) or store.get((kind, kind, k)) for k in keys]
     if all(x is not None for x in infos):
         return dict(infos[0])  # type: ignore[arg-type]
@@ -463,73 +545,12 @@ class LLMRouter:
         return bool(self.providers)
 
     def for_phase2(self) -> LLMRouter:
-        """Возвращает усиленный роутер специально для Фазы 2 и перегенерации писем.
+        """Возвращает роутер для Фазы 2 и генерации писем.
 
-        Если роутер собран из боевого конфига (_allow_create_sibling=True):
-        1) Ставит первой более сильную живую модель Gemini (`gemini-3.5-flash` с ротацией всех ключей GEMINI_API_KEY)
-           и при наличии Mistral — `mistral-large-latest`;
-        2) При ошибке/лимите плавно откатывается на всю стандартную цепочку (`gemini-3.5-flash-lite` -> `mistral-medium-latest` -> `Groq`).
-        В unit-тестах (где allow_create_sibling=False) возвращает self без изменений.
+        Для провайдера Gemini во всех маршрутах разрешена строго только модель `gemini-3.5-flash-lite`
+        с ротацией по всем ключам `GEMINI_API_KEY` (без переключения на другие модели Gemini).
         """
-        if not self._allow_create_sibling or not self.providers:
-            return self
-        if self._phase2_router is not None:
-            return self._phase2_router
-
-        upgraded_heads: list[BaseLLMProvider] = []
-        existing_pairs = {
-            ((p.config.provider_name or p.config.provider).strip().lower(), (p.config.model or "").strip().lower())
-            for p in self.providers
-        }
-
-        # 1. Старшая модель Gemini (gemini-3.5-flash) на том же пуле ключей (до 2 быстрых попыток при пике 503)
-        gemini_base = next(
-            (p for p in self.providers if (p.config.provider_name or p.config.provider).strip().lower() == "gemini"),
-            None,
-        )
-        if gemini_base is not None and ("gemini", "gemini-3.5-flash") not in existing_pairs:
-            p2_temp = max(0.35, float(gemini_base.config.temperature or 0.25))
-            try:
-                gem_strong = gemini_base.clone_for_model("gemini-3.5-flash", temperature=p2_temp, timeout_sec=18)  # type: ignore[call-arg]
-            except TypeError:
-                gem_strong = gemini_base.clone_for_model("gemini-3.5-flash", temperature=p2_temp)  # type: ignore[call-arg]
-            if gem_strong is not None:
-                gem_strong._max_key_attempts_cap = 2
-                upgraded_heads.append(gem_strong)
-
-        # 2. Старшая модель Mistral (mistral-large-latest), если настроен провайдер Mistral
-        mistral_base = next(
-            (
-                p
-                for p in self.providers
-                if infer_provider_kind(p.config.provider_name or p.config.provider, p.config.base_url) == "mistral"
-            ),
-            None,
-        )
-        if mistral_base is not None and ("mistral", "mistral-large-latest") not in existing_pairs:
-            p2_temp = max(0.35, float(mistral_base.config.temperature or 0.25))
-            mis_strong = mistral_base.clone_for_model("mistral-large-latest", temperature=p2_temp)  # type: ignore[call-arg]
-            if mis_strong is not None:
-                upgraded_heads.append(mis_strong)
-
-        # 3. НЕ поднимаем модели Groq/OpenAI-compatible выше рабочей Gemini flash-lite:
-        #    на бесплатном тарифе Groq (лимит 8000 TPM) длинные промпты Фазы 2 с skill_tiers,
-        #    projects_bank и real_cases упираются в 413, обрезаются и дают галлюцинации / поломку русского.
-        #    Поэтому порядок Фазы 2: gemini-3.5-flash -> mistral-large (если ключ жив) -> self.providers
-        #    (где gemini-3.5-flash-lite идёт перед резервным Groq).
-
-        if not upgraded_heads:
-            self._phase2_router = self
-            return self
-
-        self._phase2_router = LLMRouter(
-            providers=[*upgraded_heads, *self.providers],
-            retry_sleep_scale=self.retry_sleep_scale,
-            allow_create_sibling=True,
-            shared_usage=self.usage,
-            shared_dead_keys=self._dead_keys,
-        )
-        return self._phase2_router
+        return self
 
     def _get_cached_live_models(self, prov_kind: str, api_key: str, base_url: str = "") -> list[str]:
         cache_key = (prov_kind, (base_url or "").strip(), (api_key or "").strip())
@@ -570,38 +591,8 @@ class LLMRouter:
             return None
 
     def _collect_gemini_fallback_models(self, prov: BaseLLMProvider) -> list[str]:
-        """Собирает список альтернативных Flash/Lite моделей Gemini на том же ключе."""
-        current_model = (prov.config.model or "").strip()
-        existing_same_key = {
-            p.config.model.strip()
-            for p in self.providers
-            if (p.config.provider_name or p.config.provider).strip().lower() == "gemini"
-            and p.api_key == prov.api_key
-        }
-        existing_same_key.add(current_model)
-
-        candidates: list[str] = []
-        sibling = _gemini_sibling_model(current_model)
-        if sibling and sibling not in existing_same_key:
-            candidates.append(sibling)
-        for def_m in DEFAULT_GEMINI_FALLBACKS:
-            if def_m not in existing_same_key and def_m not in candidates:
-                candidates.append(def_m)
-
-        # Запрашиваем живые модели Gemini (только если роутер создан через from_config или провайдер умеет clone_for_model)
-        can_spawn_live = self._allow_create_sibling or (prov.clone_for_model("gemini-3.5-flash") is not None)
-        if can_spawn_live and prov.api_key:
-            first_key = (parse_api_keys(prov.api_key) or [prov.api_key])[0]
-            live = self._get_cached_live_models("gemini", first_key)
-            extra_added = 0
-            for m in live:
-                low = m.lower()
-                if ("flash" in low or "lite" in low) and m not in existing_same_key and m not in candidates:
-                    candidates.append(m)
-                    extra_added += 1
-                    if extra_added >= 3:
-                        break
-        return candidates
+        """Для Gemini разрешена строго только gemini-3.5-flash-lite — перебор других моделей отключён."""
+        return []
 
     def _call_single_attempt(
         self,
@@ -683,7 +674,7 @@ class LLMRouter:
             key_count = max(1, int(getattr(prov, "key_count", 1) or 1)) if is_gemini else 1
 
             prov_scope_id = prov.config.entry_id or prov.label
-            # Мгновенный пропуск провайдера, если его ключ(и) уже вернули 401 или 402 в этой сессии
+            # Мгновенный пропуск провайдера, если провайдер или его ключ(и) уже вернули 401/402 в этой сессии
             dead_info = get_dead_api_key_info(
                 prov_kind,
                 prov.api_key,
@@ -692,10 +683,17 @@ class LLMRouter:
                 target_store=self._dead_keys,
             )
             if dead_info is not None:
-                dead_exc = RuntimeError(f"{dead_info['code']} {dead_info['reason']}")
-                self._record_provider_error(provider_outcomes, prov, dead_exc, 3)
+                already_logged_prov = any(
+                    infer_provider_kind(str(it.get("prov_kind") or ""), "") == prov_kind
+                    and classify_dead_key_error(str(it.get("exc") or ""))[0]
+                    for it in provider_outcomes
+                )
+                if not already_logged_prov:
+                    dead_exc = RuntimeError(f"{dead_info['code']} {dead_info['reason']}")
+                    self._record_provider_error(provider_outcomes, prov, dead_exc, 3)
+                    provider_outcomes[-1]["prov_kind"] = prov_kind
                 logger.debug(
-                    "LLM %s пропущен без запроса (ключ помечен мёртвым %s: %s).",
+                    "LLM %s пропущен без запроса (провайдер/ключ помечен мёртвым %s: %s).",
                     prov.label,
                     dead_info["code"],
                     dead_info["reason"],
@@ -719,6 +717,8 @@ class LLMRouter:
             has_fallback_option = has_next or is_gemini
             last_was_overloaded_or_rl = False
             last_was_not_found = False
+            last_was_payload_too_large = False
+            provider_marked_dead = False
 
             for attempt in range(1, max_attempts + 1):
                 cur_key_idx = int(getattr(prov, "current_key_index", 0) or 0)
@@ -727,12 +727,26 @@ class LLMRouter:
                     return self._call_single_attempt(prov, system_prompt, user_prompt, schema_cls)
                 except Exception as exc:
                     self.usage.errors += 1
+                    is_too_large = is_payload_too_large_error(exc)
                     is_overloaded, is_rate_limit, is_auth, is_not_found, priority = _classify_error(exc)
                     self._record_provider_error(provider_outcomes, prov, exc, priority)
+                    provider_outcomes[-1]["prov_kind"] = prov_kind
                     short_reason = short_llm_error_ru(exc)
+
+                    if is_too_large:
+                        last_was_payload_too_large = True
+                        logger.warning(
+                            "LLM %s: %s — мгновенное сжатие промпта и переключение модели (0с ожидания).",
+                            prov.label,
+                            short_reason,
+                        )
+                        break
+
                     last_was_overloaded_or_rl = is_overloaded or is_rate_limit
                     last_was_not_found = is_not_found
 
+                    is_dead_err, dead_code = classify_dead_key_error(exc)
+                    whole_prov = (not (is_gemini and key_count > 1)) or dead_code == "402"
                     marked = mark_dead_api_key(
                         prov_kind,
                         active_key,
@@ -740,18 +754,22 @@ class LLMRouter:
                         base_url=prov.config.base_url,
                         scope_id=prov_scope_id,
                         model=prov.config.model,
+                        mark_whole_provider=whole_prov,
                         target_store=self._dead_keys,
                     )
                     if marked is not None:
+                        if whole_prov:
+                            provider_marked_dead = True
                         logger.warning(
-                            "LLM %s вернул %s (%s) — ключ помечен нерабочим до конца сессии.",
+                            "LLM %s вернул %s (%s) — %s до конца сессии.",
                             prov.label,
                             marked["code"],
                             short_reason,
+                            "весь провайдер отключён" if whole_prov else "ключ помечен нерабочим",
                         )
 
                     # Ротация нескольких ключей Gemini при 429, 503, 403, 401 или таймауте
-                    if is_gemini and key_count > 1 and (is_overloaded or is_rate_limit or is_auth):
+                    if is_gemini and key_count > 1 and not provider_marked_dead and (is_overloaded or is_rate_limit or is_auth):
                         rotated_alive = False
                         for _ in range(key_count - 1):
                             if not getattr(prov, "rotate_key", lambda: False)():
@@ -769,6 +787,16 @@ class LLMRouter:
                                 short_reason,
                             )
                             continue
+                        if is_dead_err:
+                            mark_dead_api_key(
+                                "gemini",
+                                active_key,
+                                exc,
+                                model=prov.config.model,
+                                mark_whole_provider=True,
+                                target_store=self._dead_keys,
+                            )
+                            provider_marked_dead = True
                         logger.warning(
                             "LLM %s (key #%d/%d): %s — все ключи Gemini отказали, переход на резерв.",
                             prov.label,
@@ -778,11 +806,11 @@ class LLMRouter:
                         )
                         break
 
-                    if is_auth or is_not_found:
+                    if is_auth or is_not_found or provider_marked_dead:
                         logger.warning("LLM %s: %s — переход на резерв.", prov.label, short_reason)
                         break
 
-                    # При временной перегрузке (503/таймаут) или лимите (429) и наличии резерва/соседней модели —
+                    # При временной перегрузке (503/таймаут) или лимите (429) и наличии резерва —
                     # не застреваем на ретраях, а быстро переключаемся дальше по цепочке
                     if (is_overloaded or is_rate_limit) and has_fallback_option:
                         logger.warning("LLM %s: %s — переключение на резерв.", prov.label, short_reason)
@@ -802,12 +830,78 @@ class LLMRouter:
                         if wait > 0:
                             time.sleep(wait)
 
-            # 1) Для Gemini используем строго заданную модель (без перебора других моделей Gemini);
-            #    при отказе всех ключей сразу переходим к следующему провайдеру (Mistral / Groq).
+            # 1) Мгновенная обработка HTTP 413 (0с без sleep): сжатие промпта + переключение на модель с большим окном/TPM
+            if last_was_payload_too_large and not provider_marked_dead:
+                compact_sys, compact_usr = compact_prompts_for_payload_limit(system_prompt, user_prompt)
+                was_compacted = (len(compact_sys) + len(compact_usr)) < (len(system_prompt) + len(user_prompt))
+                tried_alt = False
+                if not is_gemini:
+                    can_try_oai_413 = self._allow_create_sibling or (prov.clone_for_model("probe") is not None)
+                    if can_try_oai_413:
+                        live_models = self._get_cached_live_models(
+                            prov_kind,
+                            prov.api_key,
+                            prov.config.base_url,
+                        )
+                        best_413_model = pick_best_chat_model(live_models, exclude={prov.config.model})
+                        if (
+                            best_413_model is None
+                            and prov_kind == "groq"
+                            and (prov.config.model or "").strip().lower() != "llama-3.3-70b-versatile"
+                        ):
+                            best_413_model = "llama-3.3-70b-versatile"
+                        if best_413_model:
+                            alt_413 = self._spawn_alt_model_provider(prov, best_413_model, entry_suffix="413_fallback")
+                            if alt_413 is not None:
+                                tried_alt = True
+                                logger.info(
+                                    "LLM 413 fallback (%s): переключение с %s на %s со сжатым промптом (%d -> %d симв.).",
+                                    prov_kind,
+                                    prov.config.model or "<empty>",
+                                    best_413_model,
+                                    len(system_prompt) + len(user_prompt),
+                                    len(compact_sys) + len(compact_usr),
+                                )
+                                try:
+                                    return self._call_single_attempt(alt_413, compact_sys, compact_usr, schema_cls)
+                                except Exception as alt_413_exc:
+                                    self.usage.errors += 1
+                                    _, _, _, alt_is_404, alt_prio = _classify_error(alt_413_exc)
+                                    mark_dead_api_key(
+                                        prov_kind,
+                                        alt_413.api_key,
+                                        alt_413_exc,
+                                        base_url=alt_413.config.base_url,
+                                        scope_id=prov_scope_id,
+                                        model=alt_413.config.model,
+                                        mark_whole_provider=True,
+                                        target_store=self._dead_keys,
+                                    )
+                                    self._record_provider_error(provider_outcomes, alt_413, alt_413_exc, alt_prio)
+                                    if alt_is_404 and was_compacted:
+                                        tried_alt = False
+                if not tried_alt and was_compacted:
+                    logger.info(
+                        "LLM 413 fallback (%s): повтор на %s со сжатым промптом (%d -> %d симв.).",
+                        prov_kind,
+                        prov.label,
+                        len(system_prompt) + len(user_prompt),
+                        len(compact_sys) + len(compact_usr),
+                    )
+                    try:
+                        return self._call_single_attempt(prov, compact_sys, compact_usr, schema_cls)
+                    except Exception as comp_exc:
+                        self.usage.errors += 1
+                        _, _, _, _, comp_prio = _classify_error(comp_exc)
+                        self._record_provider_error(provider_outcomes, prov, comp_exc, comp_prio)
 
             # 2) Автоподбор живой модели внутри OpenAI-compatible провайдера (Mistral/Groq/OpenRouter/etc.)
-            #    при 404, 429, 503/таймауте или если модель не задана
-            if not is_gemini and (last_was_not_found or last_was_overloaded_or_rl or not (prov.config.model or "").strip()):
+            #    при 404, 429, 503/таймауте (но НЕ при 401/402 и НЕ после обработки 413)
+            elif (
+                not is_gemini
+                and not provider_marked_dead
+                and (last_was_not_found or last_was_overloaded_or_rl or not (prov.config.model or "").strip())
+            ):
                 can_try_oai_live = self._allow_create_sibling or (prov.clone_for_model("probe") is not None)
                 if can_try_oai_live:
                     live_models = self._get_cached_live_models(
@@ -829,6 +923,16 @@ class LLMRouter:
                                 return self._call_single_attempt(alt_prov, system_prompt, user_prompt, schema_cls)
                             except Exception as alt_exc:
                                 self.usage.errors += 1
+                                mark_dead_api_key(
+                                    prov_kind,
+                                    alt_prov.api_key,
+                                    alt_exc,
+                                    base_url=alt_prov.config.base_url,
+                                    scope_id=prov_scope_id,
+                                    model=alt_prov.config.model,
+                                    mark_whole_provider=True,
+                                    target_store=self._dead_keys,
+                                )
                                 _, _, _, _, alt_prio = _classify_error(alt_exc)
                                 self._record_provider_error(provider_outcomes, alt_prov, alt_exc, alt_prio)
                                 logger.warning(

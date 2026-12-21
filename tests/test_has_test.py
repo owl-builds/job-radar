@@ -20,7 +20,7 @@ from job_radar.config_schema import (
 )
 from job_radar.db import SCHEMA_VERSION, VacancyDB
 from job_radar.exporters.telegram_notifier import format_report_vacancy_item, format_vacancy_card
-from job_radar.gui_setup import build_html_page, create_setup_server
+from job_radar.gui_setup import create_setup_server
 from job_radar.llm.auditor import PrecheckEnrichResponse
 from job_radar.llm.scorer import BatchScoreItem, BatchScoreResponse, TwoPhaseScorer
 from job_radar.pipeline import rescore_borderline_vacancies
@@ -566,7 +566,8 @@ def test_has_test_ui_ai_export_and_telegram_formatting() -> None:
     tg_card_test = format_vacancy_card(1, vac_test)
     assert "📝 Анкета" in tg_card_test
 
-    html = build_html_page()
-    assert "📝 Анкета при отклике" in html
-    assert "При отклике требуется анкета работодателя: авто-генерация письма пропущена (можно сгенерировать вручную)" in html
-    assert "- **Анкета при отклике:** Да (требуется заполнить форму на площадке)" in html
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Есть анкета на сайте" in bundle_js
+    assert "открывается анкета работодателя" in bundle_js
+    assert "- **Анкета при отклике:** Да (требуется заполнить форму на площадке)" in bundle_js

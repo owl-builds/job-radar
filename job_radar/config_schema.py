@@ -77,7 +77,6 @@ LLM_PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "default_model": "gemini-3.5-flash-lite",
         "models": [
             "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
         ],
         "default_api_key_env": "GEMINI_API_KEY",
         "requires_key": True,
@@ -242,6 +241,12 @@ class LLMProviderConfig(BaseModel):
     allow_empty_key: bool = False
     strict_key_env: bool = False
 
+    @model_validator(mode="after")
+    def enforce_gemini_flash_lite(self) -> LLMProviderConfig:
+        if self.provider == "gemini" or (self.provider_name or "").strip().lower() == "gemini":
+            self.model = DEFAULT_GEMINI_MODEL_NAME
+        return self
+
     def resolve_api_key(self) -> str:
         """Извлекает API-ключ из окружения с учётом запасных переменных (или строго по api_key_env)."""
         if self.api_key_env:
@@ -295,7 +300,9 @@ class LLMProviderEntry(BaseModel):
             self.base_url = default_base_url_for_provider(self.provider)
         if self.provider == "gemini":
             self.base_url = ""
-        self.model = (self.model or "").strip() or default_model_for_provider(self.provider)
+            self.model = DEFAULT_GEMINI_MODEL_NAME
+        else:
+            self.model = (self.model or "").strip() or default_model_for_provider(self.provider)
         self.api_key_env = (self.api_key_env or "").strip()
         if not self.api_key_env:
             self.api_key_env = default_api_key_env_for_provider(self.provider)
@@ -432,7 +439,7 @@ class LLMConfig(BaseModel):
 
 
 class HttpConfig(BaseModel):
-    user_agent: str = "UniversalJobRadar/2.12"
+    user_agent: str = "Otklik/3.0"
     browser_user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

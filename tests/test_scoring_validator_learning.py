@@ -59,7 +59,7 @@ def test_universal_defaults_have_no_personal_data_and_extract_contacts_from_resu
     prompts_src = (Path(__file__).resolve().parent.parent / "job_radar" / "llm" / "prompts.py").read_text(encoding="utf-8")
     assert "Universal AI Job Radar" not in prompts_src
     assert re.search(r"\+79\d{9}", prompts_src) is None
-    assert re.search(r"[a-z0-9._%+-]+@gmail\.com", prompts_src, re.IGNORECASE) is None
+    assert re.search(r"[a-z0-9._%+-]+@(?:gmail|yandex|mail)\.com", prompts_src, re.IGNORECASE) is None
 
     # Детерминированное извлечение контактов строго из текста резюме
     sample_resume = (
@@ -526,23 +526,18 @@ def test_migration_v8_to_v9_preserves_data_and_gui_learning_api(tmp_path: Path) 
         srv.shutdown()
         srv.server_close()
 
-    # 3. Проверяем ключевые элементы нового UI (контакты, языки, бан-лист, правила, предохранитель)
+    # 3. Проверяем ключевые элементы UI v3.0 в собранном бандле (контакты, языки, бан-лист, правила, предохранитель)
     html = build_html_page()
+    assert "<title>Отклик</title>" in html
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
     for token in (
-        'id="email"',
-        'id="whatsapp_contact"',
-        'id="languages_input"',
-        'id="excluded_projects_for_letters"',
-        'id="non_target_roles"',
-        'id="learningRulesDetails"',
-        'id="learningRulesList"',
-        "Память и корректировки AI",
-        "Чему научить радар?",
-        "Сохранить как правило для AI",
-        "Поправить бота",
-        "letterGuardConfirmBox",
-        "letterWarningsBanner",
-        "Поправить текст",
-        "Всё равно скопировать и открыть",
+        "Языки:",
+        "Не упоминать в сопроводительных письмах",
+        "Смежные нецелевые роли",
+        "Предпочтения ИИ",
+        "Выученные правила ИИ",
+        "Всё равно открыть",
+        "Незаполненная заглушка:",
     ):
-        assert token in html, f"Отсутствует UI-элемент: {token}"
+        assert token in bundle_js, f"Отсутствует UI-элемент v3.0: {token}"

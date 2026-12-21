@@ -435,8 +435,10 @@ def test_rescore_borderline_filters_sources_statuses_and_promotes_with_phase2(tm
     assert a_row is not None and a_row["score"] == 60 and a_row["user_status"] == "applied"  # applied не трогалась!
     assert aston_row is not None and aston_row["status"] == "skipped"  # Aston ушёл в skipped!
 
-    # Проверяем UI-кнопки
+    # Проверяем UI-кнопки в собранном бандле v3.0
     html = build_html_page()
-    assert "rescoreBorderlineBtn" in html
-    assert "Переоценить пограничные (35–64)" in html
-    assert "Компанию в ЧС" in html
+    assert "<title>Отклик</title>" in html
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Переоценка спорных (35-64%)" in bundle_js
+    assert "Скрыть все вакансии этой компании (в ЧС)" in bundle_js

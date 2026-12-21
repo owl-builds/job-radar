@@ -1,5 +1,6 @@
 @echo off
 setlocal
+title Otklik v3.0.0
 chcp 65001 >nul
 cd /d "%~dp0"
 
@@ -9,7 +10,7 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-echo === Running Universal AI Job Radar v2.12.0 ===
+echo === Running Otklik v3.0.0 ===
 ".venv\Scripts\python.exe" main.py %*
 echo.
 pause

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "2.12.0"
-description = "Универсальный AI-радар вакансий: локальный Web UI, 10 источников, 2-фазный скоринг и аудит работодателя, Anti-AI-Marker валидатор писем и 3-контурное самообучение"
+version = "3.0.0"
+description = "Отклик (Otklik) — ищет подходящие вакансии и пишет честные отклики: локальный Web UI v3, 10 источников, 2-фазный скоринг и аудит работодателя, Anti-AI-Marker валидатор писем и 3-контурное самообучение"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

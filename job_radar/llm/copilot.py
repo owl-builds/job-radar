@@ -1551,7 +1551,7 @@ def extract_contacts_from_resume(resume_text: str) -> dict[str, str]:
     telegram = ""
     for m_tg in _RESUME_TG_RE.finditer(txt):
         cand = (m_tg.group(1) or m_tg.group(2) or "").strip()
-        if cand and cand.lower() not in ("@gmail", "@yandex", "@mail", "@outlook"):
+        if cand and cand.lower().lstrip("@") not in ("gmail", "yandex", "mail", "outlook"):
             # Убеждаемся, что это не часть email-адреса
             idx = m_tg.start(2) if m_tg.group(2) else m_tg.start(1)
             if idx > 0 and txt[idx - 1].isalnum():

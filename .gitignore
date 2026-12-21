@@ -6,13 +6,22 @@ profiles/*.local.yaml
 google_credentials.json
 *.credentials.json
 
-# Базы данных и артефакты запуска
+# Базы данных, логи и артефакты запуска
 *.db
 *.db-shm
 *.db-wal
-output/
-logs/
-backups/
+/output/
+/logs/
+/backups/
+
+# Внутренние заметки и черновики разработки
+/STATE.md
+/PROJECT_SPEC.md
+/docs/
+/concept/
+/job-radar-main/
+/source/
+/.temp/
 
 # Python / окружение / кэши
 .venv/
@@ -24,10 +33,12 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 *.egg-info/
-dist/
-build/
+/dist/
+/build/
 
-# Временные и эталонные папки (если присутствуют локально)
-job-radar-main/
-source/
-.temp/
+# Фронтенд: зависимости игнорируются, а предсобранный бандл job_radar/web_dist/ отслеживается Git
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/
+!job_radar/web_dist/
+!job_radar/web_dist/**

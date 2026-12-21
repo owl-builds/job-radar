@@ -231,12 +231,14 @@ def test_gui_tg_poller_api_endpoints_and_html(tmp_path: Path, monkeypatch: Any) 
         srv.server_close()
 
     html = build_html_page()
-    for dom_id in (
-        'id="tgPollerStatusAdv"',
-        'id="tgPollerToggleBtnAdv"',
-        'id="tgPollerAutostartAdv"',
-        'id="tgPollerStatusSimple"',
-        'id="tgPollerToggleBtnSimple"',
-        'id="tgPollerAutostartSimple"',
+    assert "<title>Отклик</title>" in html
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    for marker in (
+        "Быстрые кнопки в Telegram",
+        "Запускать автоматически вместе с Windows",
+        "/api/tg-poller/status",
+        "/api/tg-poller/toggle",
+        "/api/tg-poller/autostart",
     ):
-        assert dom_id in html
+        assert marker in bundle_js

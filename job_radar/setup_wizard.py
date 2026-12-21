@@ -136,7 +136,7 @@ def auto_detect_telegram_chat_id(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 json={
                     "chat_id": cid,
-                    "text": "✅ Universal AI Job Radar v2.12.0 успешно подключён к этому чату!",
+                    "text": "Отклик (Otklik) v3.0.0 успешно подключён к этому чату!",
                 },
                 timeout=10,
             )
@@ -150,7 +150,7 @@ def auto_detect_telegram_chat_id(
 
 
 def _run_wizard_steps(base_dir: Path, input_fn: Callable[[str], str]) -> int:
-    print("\n=== Быстрая настройка Universal AI Job Radar v2.12.0 ===\n")
+    print("\n=== Быстрая настройка Отклик (Otklik) v3.0.0 ===\n")
 
     env_path = base_dir / ".env"
     tz_offset = detect_local_tz_offset()

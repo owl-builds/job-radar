@@ -27,7 +27,7 @@ def test_load_example_v2_config(tmp_path: Path) -> None:
     assert settings.config.version == 2
     assert len(settings.config.profiles) == 1
     prof = settings.config.profiles[0]
-    assert prof.id == "python_ai_engineer"
+    assert prof.id == "example_specialist"
     assert prof.scoring.batch_size == 6
     assert "hh" in prof.sources.enabled
 

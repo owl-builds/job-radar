@@ -259,7 +259,7 @@ def build_source_alert_html(
 ) -> tuple[str, str]:
     """Собирает компактный HTML-алерт о проблемах источников и его свёрнутую 1-строчную версию."""
     t_str = run_time_str.strip()
-    head = f"⚠️ <b>Проблемы источников</b> <i>({_esc(t_str)})</i>" if t_str else "⚠️ <b>Проблемы источников</b>"
+    head = f"⚠️ <b>Отклик · проблемы источников</b> <i>({_esc(t_str)})</i>" if t_str else "⚠️ <b>Отклик · проблемы источников</b>"
     lines = [head, ""]
     for u in unhealthy_sources[:12]:
         src = _esc(str(u.get("source") or "источник").strip())
@@ -534,8 +534,7 @@ def build_unified_report_chunks(
         meta_bits.append(mode_short)
         if part_idx and part_total and part_total > 1:
             meta_bits.append(f"{part_idx}/{part_total}")
-        word = _ru_new_label(effective_total)
-        return f"📡 <b>AI-Радар · {effective_total} {word}</b>  <i>({' · '.join(meta_bits)})</i>"
+        return f"<b>Отклик · новые вакансии ({effective_total})</b>  <i>({' · '.join(meta_bits)})</i>"
 
     footer = f"<i>Собрано {int(total_collected)} → оценено {int(total_scored)} · {prof_footer}</i>"
 

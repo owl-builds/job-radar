@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import shutil
 import subprocess
 import threading
@@ -109,7 +108,7 @@ def test_setup_wizard_auto_detects_model_chat_id_and_tz(tmp_path: Path, monkeypa
     answers = iter(
         [
             "1",                              # Gemini (модель НЕ спрашивается — ставится сама!)
-            "AIza_fake_key_12345",            # GEMINI_API_KEY
+            "gem_fake_key_12345",             # GEMINI_API_KEY
             "123:fake_bot_token",             # TELEGRAM_BOT_TOKEN (Chat ID и TZ определяются сами!)
             "3",                              # режим 3: заполнить вручную
             "AI / Python Developer",          # роль
@@ -186,7 +185,7 @@ def test_gui_http_server_get_and_save(tmp_path: Path) -> None:
         base = f"http://127.0.0.1:{port}"
         r_html = requests.get(base + "/", timeout=5)
         assert r_html.status_code == 200
-        assert "Universal AI Job Radar" in r_html.text
+        assert "<title>Отклик</title>" in r_html.text
 
         r_state = requests.get(base + "/api/state", timeout=5)
         assert r_state.status_code == 200
@@ -205,65 +204,34 @@ def test_gui_http_server_get_and_save(tmp_path: Path) -> None:
 
 
 def test_gui_html_and_js_syntax_and_dom_integrity(tmp_path: Path) -> None:
-    match = re.search(r"<script>([\s\S]*?)</script>", _HTML_PAGE)
-    assert match is not None, "В HTML-шаблоне отсутствует блок <script>"
-    js_code = match.group(1)
+    assert "<title>Отклик</title>" in _HTML_PAGE
+    assert '<div id="root"></div>' in _HTML_PAGE
+    assert 'otklik_theme' in _HTML_PAGE
 
-    # Проверяем, что экранированные переводы строк не раскрыты Python в буквальные разрывы JS-строк
-    assert 'join("\\n")' in js_code
-    assert 'join("\n")' not in js_code
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    js_assets = list((web_dist / "assets").glob("*.js"))
+    css_assets = list((web_dist / "assets").glob("*.css"))
+    assert js_assets, "В job_radar/web_dist/assets должен присутствовать собранный JS-бандл"
+    assert css_assets, "В job_radar/web_dist/assets должен присутствовать собранный CSS-бандл"
 
-    # Все статические обращения $("id") в JS должны ссылаться на существующие id в HTML
-    html_ids = set(re.findall(r'\bid="([^"]+)"', _HTML_PAGE))
-    js_ids = set(re.findall(r'\$\("([^"]+)"\)', js_code))
-    missing_ids = js_ids - html_ids
-    assert not missing_ids, f"JS ссылается на несуществующие DOM id: {missing_ids}"
-
-    # Все inline-обработчики onclick="fn(...)" должны быть определены в <script>
-    onclick_fns = set(re.findall(r'onclick="([a-zA-Z_][a-zA-Z0-9_]*)\(', _HTML_PAGE))
-    defined_fns = set(re.findall(r'(?:async\s+)?function\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', js_code))
-    missing_fns = onclick_fns - defined_fns
-    assert not missing_fns, f"HTML onclick вызывает неопределённые JS-функции: {missing_fns}"
-
-    # Отдельная кнопка #reviewBtn удалена, осталась единая кнопка #importResumeBtn и прогресс-бар
-    assert 'id="reviewBtn"' not in _HTML_PAGE
-
-    # Если установлен Node.js, проверяем полноценный синтаксис JS через `node --check`
-    for required_id in (
-        "custom_instructions",
-        "importResumeBtn",
-        "aiProgressBox",
-        "autoAppliedWrap",
-        "resumeRewritesWrap",
-        "copyFullResumeBtn",
-        "downloadFullResumeBtn",
-        "aiRecommendationsPanel",
-        "applyAllEditsBtn",
-        "matchTgBtn",
-        "expandTgBtn",
-        "tgProgressBox",
-        "tgDiscoverySummary",
-        "t-vacs",
-        "vacsBadge",
-        "modeDbBtn",
-        "modeDryBtn",
-        "funnelBar",
-        "vacMinScore",
-        "vacSourceFilter",
-        "vacSearchInput",
-        "vacanciesList",
-        "openOutputBtn",
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in js_assets)
+    for marker in (
+        "/api/state",
+        "/api/vacancies",
+        "/api/ai-setup/start",
+        "/api/tg-channels/start",
+        "/api/open-output",
+        "Входящие",
+        "Мои отклики",
+        "Профиль и автопилот",
     ):
-        assert f'id="{required_id}"' in _HTML_PAGE, f"Отсутствует обязательный элемент id={required_id}"
-
-    assert "scrollIntoView" in js_code
+        assert marker in bundle_js, f"Отсутствует обязательный маркер v3.0 в JS-бандле: {marker}"
 
     node_bin = shutil.which("node")
     if node_bin:
-        js_file = tmp_path / "gui_check.js"
-        js_file.write_text(js_code, encoding="utf-8")
-        proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True, check=False)
-        assert proc.returncode == 0, f"SyntaxError в клиентском JS:\n{proc.stderr}"
+        for asset in js_assets:
+            proc = subprocess.run([node_bin, "--check", str(asset)], capture_output=True, text=True, check=False)
+            assert proc.returncode == 0, f"SyntaxError в клиентском JS ({asset.name}):\n{proc.stderr}"
 
 
 def test_gui_http_endpoints_state_models_tz_and_detect_chat(tmp_path: Path, monkeypatch: Any) -> None:
@@ -306,16 +274,14 @@ def test_gui_http_endpoints_state_models_tz_and_detect_chat(tmp_path: Path, monk
         base = f"http://127.0.0.1:{port}"
         expected_tz = detect_local_tz_offset()
 
-        # 0. GET /: актуальный HTML, видимый model_preset, метка билда и no-cache заголовки
+        # 0. GET /: актуальный HTML Отклик v3.0.0, мета-метка билда и no-cache заголовки
         r_html = requests.get(base + "/", timeout=5)
         assert r_html.status_code == 200
         assert r_html.headers.get("Cache-Control") == "no-store, no-cache, must-revalidate"
         assert r_html.headers.get("Pragma") == "no-cache"
-        assert '<select id="model_preset"' in r_html.text
-        assert "v2.12.0 · билд " in r_html.text
+        assert "<title>Отклик</title>" in r_html.text
+        assert "v3.0.0 · билд " in r_html.text
         assert "__BUILD_BADGE__" not in r_html.text
-        assert "window.onerror" in r_html.text
-        assert "DOMContentLoaded" in r_html.text
 
         # 1. GET /api/state: провайдеры, модели, дефолтная модель Gemini, локальный TZ, build_badge и no-cache
         r_state = requests.get(base + "/api/state", timeout=5)
@@ -330,7 +296,7 @@ def test_gui_http_endpoints_state_models_tz_and_detect_chat(tmp_path: Path, monk
         assert payload["state"]["model"] == DEFAULT_GEMINI_MODEL
         assert payload["state"]["tz_offset_hours"] == expected_tz
         assert payload["default_tz_offset"] == expected_tz
-        assert payload["build_badge"].startswith("v2.12.0 · билд ")
+        assert payload["build_badge"].startswith("v3.0.0 · билд ")
         assert payload["project_root"]
         assert len(payload["sources"]) == 10
         assert all(src_id != "superjob" for src_id, _ in payload["sources"])
@@ -817,26 +783,16 @@ def test_gui_vacancies_api_dry_run_feedback_dialog_and_gemini_brief(tmp_path: Pa
 
 
 def test_gui_tabs_launch_layout_and_default_matching_filter() -> None:
-    # 1. Вкладка 3 переименована в «3. Запуск»
-    assert '>3. Запуск</button>' in _HTML_PAGE
-    assert '>3. Источники и каналы</button>' not in _HTML_PAGE
-
-    # 2. Кнопки запуска и #logBox находятся внутри вкладки 3 (<section id="t-src">)
-    m_src = re.search(r'<section id="t-src"[\s\S]*?</section>', _HTML_PAGE)
-    assert m_src is not None
-    src_html = m_src.group(0)
-    assert 'id="dryBtn"' in src_html
-    assert "Тест (5 подходящих, dry-run)" in src_html
-    assert 'id="runBtn"' in src_html
-    assert 'id="logBox"' in src_html
-
-    # 3. В подвале осталась только панель #saveActionsBar, скрываемая на вкладке 4
-    assert 'id="saveActionsBar"' in _HTML_PAGE
-    assert 'saveBar.classList.toggle("hidden", b.dataset.t === "vacs")' in _HTML_PAGE
-
-    # 4. Дефолтный фильтр на вкладке 4 — «Подходящие (>= min_score)», а «Показать все» в списке
-    assert 'id="vacMinScoreMatchingOpt" value="matching" selected' in _HTML_PAGE
-    assert "Показать все (вкл. отсеянные)" in _HTML_PAGE
+    # В v3.0.0 навигация упрощена до 3 чистых разделов без нумерации шагов
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
+    assert "Входящие" in bundle_js
+    assert "Мои отклики" in bundle_js
+    assert "Профиль и автопилот" in bundle_js
+    assert "Запустить проверку сейчас" in bundle_js
+    assert "Показывать пограничные и сомнительные" in bundle_js
+    assert "uiModeSimpleBtn" not in bundle_js
+    assert "miniFunnelStrip" not in bundle_js
 
 
 def test_gui_deep_check_and_apply_letter_endpoints(tmp_path: Path, monkeypatch: Any) -> None:

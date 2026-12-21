@@ -45,6 +45,20 @@ def find_pythonw_executable(base_dir: Path) -> Path:
     return Path(sys.executable).resolve()
 
 
+def _ensure_venv_pth(base_dir: Path) -> None:
+    """Гарантирует доступность пакета job_radar при запуске pythonw -m из любой рабочей папки (HKCU Run)."""
+    root = Path(base_dir).resolve()
+    site_pkgs = root / ".venv" / "Lib" / "site-packages"
+    if site_pkgs.is_dir():
+        pth_file = site_pkgs / "otklik_root.pth"
+        try:
+            target = str(root)
+            if not pth_file.exists() or pth_file.read_text(encoding="utf-8").strip() != target:
+                pth_file.write_text(f"{target}\n", encoding="utf-8")
+        except Exception:
+            pass
+
+
 def _is_telegram_configured(base_dir: Path) -> bool:
     env_path = Path(base_dir) / ".env"
     if not env_path.exists():
@@ -61,6 +75,7 @@ def _is_telegram_configured(base_dir: Path) -> bool:
 def build_autostart_command(base_dir: Path) -> str:
     """Формирует команду автозапуска через pythonw.exe -m job_radar.tg_poller_daemon."""
     root = Path(base_dir).resolve()
+    _ensure_venv_pth(root)
     pythonw = find_pythonw_executable(root)
     return f'"{pythonw}" -m job_radar.tg_poller_daemon --base-dir "{root}"'
 
@@ -95,6 +110,7 @@ def set_autostart_enabled(
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
+                _ensure_venv_pth(base_dir)
                 cmd = build_autostart_command(base_dir)
                 winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, cmd)
                 return True, "Автозапуск при старте Windows включён."
@@ -176,6 +192,7 @@ def start_poller_daemon(
     except Exception:
         pass
 
+    _ensure_venv_pth(root)
     pythonw = find_pythonw_executable(root)
     cmd = [str(pythonw), "-m", "job_radar.tg_poller_daemon", "--base-dir", str(root)]
     kwargs: dict[str, Any] = {

@@ -34,6 +34,7 @@ import requests
 import yaml
 from dotenv import dotenv_values
 
+from job_radar import __version__
 from job_radar.config_schema import (
     LLM_PROVIDER_CATALOG,
     CandidateFactSheet,
@@ -119,7 +120,6 @@ PROVIDER_PRESETS: dict[str, tuple[str, str, str]] = {
 PROVIDER_MODELS: dict[str, list[str]] = {
     "Google Gemini (бесплатно)": [
         DEFAULT_GEMINI_MODEL,
-        "gemini-3.5-flash",
     ],
     "Mistral AI": [
         "mistral-large-latest",
@@ -1090,12 +1090,22 @@ def list_configured_profiles(base_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
+def _normalize_source_bucket(raw_source: str) -> str:
+    """Приводит имя источника (включая tg:@channel) к ключу из ALL_SOURCES."""
+    low = str(raw_source or "").strip().lower()
+    if low.startswith("tg:") or low.startswith("telegram:"):
+        return "telegram"
+    return low
+
+
 def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> list[dict[str, Any]]:
-    """Формирует сводку здоровья источников для отображения в локальном веб-интерфейсе."""
+    """Формирует сводку здоровья и реальной воронки источников для локального веб-интерфейса."""
     st = load_gui_state(base_dir, profile_id=profile_id)
     pid = st.profile_id
+    min_score = max(0, int(st.min_score or 65))
     db_inst, _ = _resolve_db_and_output(base_dir)
     by_src: dict[str, dict[str, Any]] = {}
+    funnel_by_src: dict[str, dict[str, int]] = {}
     try:
         with db_inst._connect() as conn:
             rows = conn.execute(
@@ -1116,7 +1126,8 @@ def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> l
                     "SELECT fetched_count, last_error, created_at FROM source_runs WHERE id = ?",
                     (int(r["last_id"]),),
                 ).fetchone()
-                by_src[str(r["source"])] = {
+                src_key = _normalize_source_bucket(str(r["source"]))
+                by_src[src_key] = {
                     "runs": int(r["runs"] or 0),
                     "total_fetched": int(r["total_fetched"] or 0),
                     "total_errors": int(r["total_errors"] or 0),
@@ -1124,12 +1135,37 @@ def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> l
                     "last_error": str(last_row["last_error"] or "") if last_row else "",
                     "last_run": str(last_row["created_at"] or "") if last_row else "",
                 }
+
+            vac_rows = conn.execute(
+                """
+                SELECT source,
+                       COUNT(*) AS collected,
+                       SUM(CASE WHEN score >= ? THEN 1 ELSE 0 END) AS matched,
+                       SUM(
+                           CASE
+                               WHEN user_status IN ('applied', 'interview', 'offer', 'rejected')
+                               THEN 1 ELSE 0
+                           END
+                       ) AS applied
+                FROM vacancies
+                WHERE profile_id = ?
+                GROUP BY source
+                """,
+                (min_score, pid),
+            ).fetchall()
+            for vr in vac_rows:
+                bucket = _normalize_source_bucket(str(vr["source"]))
+                entry = funnel_by_src.setdefault(bucket, {"collected": 0, "matched": 0, "applied": 0})
+                entry["collected"] += int(vr["collected"] or 0)
+                entry["matched"] += int(vr["matched"] or 0)
+                entry["applied"] += int(vr["applied"] or 0)
     except Exception:
         pass
 
     report: list[dict[str, Any]] = []
     for key, label in ALL_SOURCES:
         info = by_src.get(key, {})
+        fn = funnel_by_src.get(key, {})
         report.append(
             {
                 "source": key,
@@ -1137,9 +1173,13 @@ def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> l
                 "enabled": bool(st.enabled_sources.get(key, False)),
                 "runs": int(info.get("runs") or 0),
                 "total_fetched": int(info.get("total_fetched") or 0),
+                "total_errors": int(info.get("total_errors") or 0),
                 "last_fetched": int(info.get("last_fetched") or 0),
                 "last_error": str(info.get("last_error") or ""),
                 "last_run": str(info.get("last_run") or ""),
+                "collected": int(fn.get("collected") or 0),
+                "matched": int(fn.get("matched") or 0),
+                "applied": int(fn.get("applied") or 0),
             }
         )
     return report
@@ -1585,7 +1625,7 @@ def compute_build_badge() -> tuple[str, Path]:
     pkg_dir = Path(__file__).resolve().parent
     project_root = pkg_dir.parent
     latest_mtime = 0.0
-    for pattern in ("*.py", "web/*.html", "web/*.css", "web/*.js"):
+    for pattern in ("*.py", "web_dist/*.html", "web_dist/assets/*.css", "web_dist/assets/*.js"):
         for src_file in pkg_dir.rglob(pattern):
             try:
                 mtime = src_file.stat().st_mtime
@@ -1610,7 +1650,7 @@ def compute_build_badge() -> tuple[str, Path]:
     except Exception:
         git_hash = ""
 
-    badge = f"v2.12.0 · билд {dt_str}" + (f" · {git_hash}" if git_hash else "")
+    badge = f"v{__version__} · билд {dt_str}" + (f" · {git_hash}" if git_hash else "")
     return badge, project_root
 
 
@@ -1668,6 +1708,42 @@ def _add_company_to_profile_blacklist(
 
     skipped_count = db_inst.block_company_and_skip_new(pid, clean_comp)
     return bl_list, skipped_count
+
+
+def _remove_company_from_profile_blacklist(
+    base_dir: Path,
+    profile_id: str,
+    company_name: str,
+    db_inst: VacancyDB,
+) -> list[str]:
+    """Удаляет компанию из company_blacklist профиля (YAML + таблица profiles)."""
+    pid = sanitize_profile_id(profile_id) or load_gui_state(base_dir).profile_id
+    clean_comp = str(company_name or "").strip().lower()
+    if not clean_comp:
+        raise ValueError("Не указано название компании для удаления из чёрного списка.")
+
+    bl_list: list[str] = []
+    prof_path = base_dir / "profiles" / f"{pid}.local.yaml"
+    if prof_path.exists():
+        raw = yaml.safe_load(prof_path.read_text(encoding="utf-8")) or {}
+        if isinstance(raw, dict):
+            search_obj = raw.get("search")
+            if isinstance(search_obj, dict):
+                cur_bl = _to_str_list(search_obj.get("company_blacklist") or search_obj.get("exclude_companies"))
+                bl_list = [x for x in cur_bl if x.strip().lower() != clean_comp]
+                search_obj["company_blacklist"] = bl_list
+                prof_path.write_text(
+                    yaml.safe_dump(raw, allow_unicode=True, sort_keys=False, width=110),
+                    encoding="utf-8",
+                )
+                try:
+                    cfg_p = base_dir / "config.yaml"
+                    if cfg_p.exists():
+                        rt = load_runtime_settings(config_path=cfg_p, base_dir=base_dir)
+                        db_inst.sync_profiles(rt.config.profiles)
+                except Exception:
+                    pass
+    return bl_list
 
 
 def _sync_db_learning_rules_to_profile_yaml(base_dir: Path, profile_id: str, db_inst: VacancyDB) -> None:
@@ -1932,35 +2008,103 @@ def sort_vacancy_items(
 
 
 _SCHEDULER_CACHE: dict[str, Any] = {"ts": 0.0, "info": {"configured": False, "next_run": ""}}
+_SCHEDULER_TASK_NAMES: tuple[str, ...] = ("UniversalJobRadar", "JobRadar", "UniversalAIJobRadar")
 
 
-def _get_scheduler_status_cached() -> dict[str, Any]:
+def _get_scheduler_status_cached(*, force_refresh: bool = False) -> dict[str, Any]:
     """Безопасно и с кэшем (120с) проверяет наличие автозапуска радара в Планировщике Windows."""
     now = time.monotonic()
-    if now - float(_SCHEDULER_CACHE.get("ts") or 0.0) < 120.0:
+    if not force_refresh and now - float(_SCHEDULER_CACHE.get("ts") or 0.0) < 120.0:
         return dict(_SCHEDULER_CACHE["info"])
-    info: dict[str, Any] = {"configured": False, "next_run": ""}
+    info: dict[str, Any] = {"configured": False, "next_run": "", "task_name": "", "platform": sys.platform}
     if sys.platform == "win32":
-        for task_name in ("UniversalJobRadar", "JobRadar", "UniversalAIJobRadar"):
+        for task_name in _SCHEDULER_TASK_NAMES:
             try:
                 proc = subprocess.run(
                     ["schtasks", "/Query", "/TN", task_name, "/FO", "CSV", "/NH"],
                     capture_output=True,
                     text=True,
-                    timeout=1.5,
+                    timeout=2.0,
                     check=False,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     parts = [p.strip().strip('"') for p in proc.stdout.strip().splitlines()[0].split(",")]
                     next_run = parts[1] if len(parts) >= 2 else ""
+                    status_str = parts[2] if len(parts) >= 3 else ""
                     if next_run and next_run.upper() not in ("N/A", "DISABLED"):
-                        info = {"configured": True, "next_run": next_run, "task_name": task_name}
+                        info = {
+                            "configured": True,
+                            "next_run": next_run,
+                            "task_name": task_name,
+                            "status": status_str,
+                            "platform": sys.platform,
+                        }
                         break
             except Exception:
                 continue
     _SCHEDULER_CACHE["ts"] = now
     _SCHEDULER_CACHE["info"] = info
     return dict(info)
+
+
+def _toggle_windows_scheduler(base_dir: Path, action: str, interval_hours: int = 3) -> tuple[bool, str, dict[str, Any]]:
+    """Включает или отключает задачу Планировщика Windows (сохраняет имя UniversalJobRadar для совместимости)."""
+    if sys.platform != "win32":
+        st = _get_scheduler_status_cached(force_refresh=True)
+        return False, "Планировщик задач Windows доступен только в Windows.", st
+
+    act = action.strip().lower()
+    if act == "enable":
+        from job_radar.tg_poller_manager import find_pythonw_executable
+
+        root = Path(base_dir).resolve()
+        pythonw = find_pythonw_executable(root)
+        main_py = root / "main.py"
+        hours = max(1, min(24, int(interval_hours or 3)))
+        task_cmd = f'"{pythonw}" "{main_py}" --scheduled'
+        proc = subprocess.run(
+            [
+                "schtasks",
+                "/Create",
+                "/TN",
+                "UniversalJobRadar",
+                "/SC",
+                "HOURLY",
+                "/MO",
+                str(hours),
+                "/TR",
+                task_cmd,
+                "/F",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        st = _get_scheduler_status_cached(force_refresh=True)
+        if proc.returncode == 0:
+            return True, f"Задача UniversalJobRadar включена (каждые {hours} ч.).", st
+        err = (proc.stderr or proc.stdout or f"код {proc.returncode}").strip()
+        return False, f"Не удалось создать задачу Планировщика: {err}", st
+
+    if act == "disable":
+        cur = _get_scheduler_status_cached(force_refresh=True)
+        target_name = str(cur.get("task_name") or "UniversalJobRadar")
+        proc = subprocess.run(
+            ["schtasks", "/Delete", "/TN", target_name, "/F"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        st = _get_scheduler_status_cached(force_refresh=True)
+        if proc.returncode == 0 or not st.get("configured"):
+            return True, f"Задача Планировщика {target_name} отключена.", st
+        err = (proc.stderr or proc.stdout or f"код {proc.returncode}").strip()
+        return False, f"Не удалось удалить задачу Планировщика: {err}", st
+
+    st = _get_scheduler_status_cached(force_refresh=True)
+    return False, "Укажи action: 'enable' или 'disable'.", st
 
 
 def _match_user_status_group(actual_status: str, filter_status: str) -> bool:
@@ -2078,6 +2222,52 @@ def _query_vacancies_view(
             if st_key in filtered_counts:
                 filtered_counts[st_key] += 1
 
+        borderline_count = 0
+        awaiting_followup_count = 0
+        last_check_at = ""
+        try:
+            now_utc = datetime.now(timezone.utc)
+            with db._connect() as conn:
+                if effective_pid:
+                    bl_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM vacancies WHERE profile_id = ? AND user_status = 'new' AND score >= 35 AND score < ?",
+                        (effective_pid, profile_min_score),
+                    ).fetchone()
+                    app_rows = conn.execute(
+                        "SELECT COALESCE(applied_at, updated_at, created_at) AS ts FROM vacancies WHERE profile_id = ? AND user_status = 'applied'",
+                        (effective_pid,),
+                    ).fetchall()
+                    sr_row = conn.execute(
+                        "SELECT MAX(created_at) AS last_at FROM source_runs WHERE profile_id = ?",
+                        (effective_pid,),
+                    ).fetchone()
+                else:
+                    bl_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM vacancies WHERE user_status = 'new' AND score >= 35 AND score < ?",
+                        (profile_min_score,),
+                    ).fetchone()
+                    app_rows = conn.execute(
+                        "SELECT COALESCE(applied_at, updated_at, created_at) AS ts FROM vacancies WHERE user_status = 'applied'",
+                    ).fetchall()
+                    sr_row = conn.execute("SELECT MAX(created_at) AS last_at FROM source_runs").fetchone()
+
+                borderline_count = int(bl_row["cnt"] or 0) if bl_row else 0
+                last_check_at = str(sr_row["last_at"] or "") if sr_row else ""
+                for ar in app_rows:
+                    ts_raw = str(ar["ts"] or "").strip()
+                    if not ts_raw:
+                        continue
+                    try:
+                        dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        if (now_utc - dt.astimezone(timezone.utc)).days >= 4:
+                            awaiting_followup_count += 1
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
         return {
             "mode": "db",
             "sort": norm_sort,
@@ -2088,6 +2278,9 @@ def _query_vacancies_view(
             "filtered_counts": filtered_counts,
             "funnel_summary": _build_funnel_summary(res["counts"], len(new_matching["items"])),
             "scheduler_info": _get_scheduler_status_cached(),
+            "borderline_count": borderline_count,
+            "awaiting_followup_count": awaiting_followup_count,
+            "last_check_at": last_check_at,
             "suspicious_count": res["suspicious_count"],
             "high_risk_count": res["high_risk_count"],
             "flagged_count": res["flagged_count"],
@@ -2174,6 +2367,9 @@ def _query_vacancies_view(
         "counts": counts,
         "funnel_summary": _build_funnel_summary(counts, new_matching_count),
         "scheduler_info": _get_scheduler_status_cached(),
+        "borderline_count": 0,
+        "awaiting_followup_count": 0,
+        "last_check_at": "",
         "suspicious_count": suspicious_count,
         "high_risk_count": high_risk_count,
         "flagged_count": suspicious_count + high_risk_count,
@@ -2341,14 +2537,6 @@ def build_gemini_brief(state: GuiFormState, vacancy: dict[str, Any]) -> tuple[st
     return "\n".join(lines).strip() + "\n", safe_name
 
 
-def render_gui_html(build_badge: str, project_root: Path) -> str:
-    """Подставляет актуальную метку билда и путь проекта в HTML-шаблон."""
-    return (
-        _HTML_PAGE.replace("__BUILD_BADGE__", html.escape(build_badge))
-        .replace("__PROJECT_ROOT__", html.escape(str(project_root), quote=True))
-    )
-
-
 class _ListLogHandler(logging.Handler):
     def __init__(self, target: list[str], lock: threading.Lock) -> None:
         super().__init__()
@@ -2363,39 +2551,76 @@ class _ListLogHandler(logging.Handler):
                 del self._target[:100]
 
 
+_STATIC_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+}
+
+_STATIC_FILE_EXTENSIONS: frozenset[str] = frozenset(_STATIC_MIME_TYPES.keys()) | {".map", ".txt", ".webp"}
+
+
 def _web_assets_dir() -> Path:
-    """Возвращает каталог с фронтенд-ассетами (работает и в исходниках, и в PyInstaller)."""
-    local_dir = Path(__file__).resolve().parent / "web"
+    """Возвращает каталог с предсобранным фронтендом web_dist (работает в исходниках и PyInstaller)."""
+    local_dir = Path(__file__).resolve().parent / "web_dist"
     if local_dir.is_dir():
         return local_dir
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        frozen_dir = Path(str(meipass)) / "job_radar" / "web"
+        frozen_dir = Path(str(meipass)) / "job_radar" / "web_dist"
         if frozen_dir.is_dir():
             return frozen_dir
     return local_dir
 
 
 def build_html_page() -> str:
-    """Собирает единый HTML-документ, инлайня styles.css и app.js в index.html."""
+    """Читает собранный index.html из job_radar/web_dist/ (v3.0 Отклик)."""
     web_dir = _web_assets_dir()
-    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
-    styles_css = (web_dir / "styles.css").read_text(encoding="utf-8")
-    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    index_path = web_dir / "index.html"
+    if index_path.is_file():
+        return index_path.read_text(encoding="utf-8")
     return (
-        index_html.replace("/*__INLINE_CSS__*/", styles_css, 1)
-        .replace("/*__INLINE_JS__*/", app_js, 1)
+        "<!doctype html><html lang='ru'><head><meta charset='UTF-8'><title>Отклик</title></head>"
+        "<body><h1>Отклик</h1><p>Фронтенд не собран. Выполните <code>cd frontend && npm run build</code>.</p></body></html>"
     )
+
+
+def render_gui_html(build_badge: str, project_root: Path) -> str:
+    """Подставляет актуальную метку билда и путь проекта в HTML-оболочку."""
+    page = build_html_page()
+    if "__BUILD_BADGE__" in page or "__PROJECT_ROOT__" in page:
+        return (
+            page.replace("__BUILD_BADGE__", html.escape(build_badge))
+            .replace("__PROJECT_ROOT__", html.escape(str(project_root), quote=True))
+        )
+    meta_tag = (
+        f'<meta name="otklik-build" content="{html.escape(build_badge, quote=True)}" />'
+        f'<meta name="otklik-root" content="{html.escape(str(project_root), quote=True)}" />'
+    )
+    if "</head>" in page:
+        return page.replace("</head>", f"    {meta_tag}\n  </head>", 1)
+    return page
 
 
 _HTML_PAGE = build_html_page()
 
 
 def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
-    """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для GUI-настройки и запуска."""
+    """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для Отклик v3.0 (web_dist + REST API)."""
     build_badge, project_root = compute_build_badge()
+    web_dist_dir = _web_assets_dir().resolve()
     rendered_html = render_gui_html(build_badge, project_root)
-    logs: list[str] = ["Готово к работе. Заполни вкладки 1–3 (или загрузи резюме) и нажми «Сохранить настройки»."]
+    logs: list[str] = ["Отклик готов к работе. Загрузите резюме или запустите сбор вакансий."]
     log_lock = threading.Lock()
     run_state = {"running": False}
     server_ref: dict[str, ThreadingHTTPServer | None] = {"srv": None}
@@ -2426,16 +2651,56 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
+        def _send_spa_index(self) -> None:
+            raw = rendered_html.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self._send_no_cache_headers()
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _serve_static_or_spa(self, raw_path: str) -> None:
+            clean_path = raw_path.split("?", 1)[0]
+            if clean_path in ("", "/", "/index.html"):
+                self._send_spa_index()
+                return
+
+            rel = clean_path.lstrip("/")
+            if ".." in Path(rel).parts:
+                self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+                return
+
+            candidate = (web_dist_dir / rel).resolve()
+            if not candidate.is_relative_to(web_dist_dir):
+                self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+                return
+
+            if candidate.is_file():
+                ext = candidate.suffix.lower()
+                mime = _STATIC_MIME_TYPES.get(ext, "application/octet-stream")
+                data = candidate.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime)
+                if rel.startswith("assets/"):
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                else:
+                    self._send_no_cache_headers()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if rel.startswith("assets/") or Path(rel).suffix.lower() in _STATIC_FILE_EXTENSIONS:
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
+
+            self._send_spa_index()
+
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                raw = rendered_html.encode("utf-8")
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self._send_no_cache_headers()
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
+                self._send_spa_index()
                 return
 
             if path == "/api/state":
@@ -2575,7 +2840,19 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
-            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            if path == "/api/scheduler/status":
+                try:
+                    st = _get_scheduler_status_cached(force_refresh=True)
+                    self._send_json({"ok": True, **st})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path.startswith("/api/"):
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
+
+            self._serve_static_or_spa(path)
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -2805,7 +3082,10 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                             timeout_sec=12.0,
                         )
                         if not t_res.get("ok") and prov_kind != "gemini":
-                            live = fetch_live_models(prov_kind, raw_k, base_url=def_url, timeout=8.0)
+                            from job_radar.llm.router import classify_dead_key_error
+
+                            is_dead_err, _ = classify_dead_key_error(str(t_res.get("error") or ""))
+                            live = [] if is_dead_err else fetch_live_models(prov_kind, raw_k, base_url=def_url, timeout=8.0)
                             alt_m = pick_best_chat_model(live, exclude={def_model}) if live else None
                             if alt_m:
                                 alt_t = test_llm_connection(
@@ -2895,7 +3175,11 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     raw_provider = str(body.get("provider") or body.get("provider_label") or "gemini").strip()
                     raw_base_url = str(body.get("base_url") or "").strip()
                     kind = infer_provider_kind(raw_provider, raw_base_url)
-                    model_name = str(body.get("model") or "").strip() or default_model_for_provider(kind)
+                    model_name = (
+                        DEFAULT_GEMINI_MODEL
+                        if kind == "gemini"
+                        else (str(body.get("model") or "").strip() or default_model_for_provider(kind))
+                    )
                     api_key = _resolve_api_key_from_request(base_dir, body, kind)
 
                     result = test_llm_connection(
@@ -2907,27 +3191,14 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     )
 
                     # Если выбранная модель дала 404 / недоступна — автоматически пробуем живую модель с API
-                    if not result.get("ok"):
+                    if not result.get("ok") and kind != "gemini":
                         err_low = str(result.get("error") or "").lower()
                         is_missing_model = any(
                             tok in err_low for tok in ("404", "недоступна", "не найдена", "not_found", "does not exist")
                         )
                         if is_missing_model:
                             live_models = fetch_live_models(kind, api_key, base_url=raw_base_url, timeout=8.0)
-                            alt_model: str | None = None
-                            if live_models:
-                                if kind == "gemini":
-                                    alt_model = next(
-                                        (
-                                            m
-                                            for m in live_models
-                                            if m.lower() != model_name.lower()
-                                            and ("flash" in m.lower() or "lite" in m.lower())
-                                        ),
-                                        next((m for m in live_models if m.lower() != model_name.lower()), None),
-                                    )
-                                else:
-                                    alt_model = pick_best_chat_model(live_models, exclude={model_name})
+                            alt_model: str | None = pick_best_chat_model(live_models, exclude={model_name}) if live_models else None
                             if alt_model:
                                 alt_res = test_llm_connection(
                                     provider=kind,
@@ -2990,7 +3261,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     try:
                         resp = requests.post(
                             f"https://api.telegram.org/bot{token}/sendMessage",
-                            json={"chat_id": cid, "text": "✅ Universal AI Job Radar v2.12.0 подключён к этому чату!"},
+                            json={"chat_id": cid, "text": "Отклик v3.0.0 подключён к этому чату!"},
                             timeout=10,
                         )
                         test_sent = bool(resp.ok)
@@ -3025,6 +3296,41 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                             "message": msg,
                         }
                     )
+                return
+
+            if path == "/api/telegram/test":
+                try:
+                    env_vals = (
+                        {k: str(v).strip() for k, v in dotenv_values(base_dir / ".env").items() if v is not None}
+                        if (base_dir / ".env").exists()
+                        else {}
+                    )
+                    token = str(body.get("token") or env_vals.get("TELEGRAM_BOT_TOKEN") or "").strip()
+                    chat_id = str(body.get("chat_id") or env_vals.get("TELEGRAM_CHAT_ID") or "").strip()
+                    if not token or not chat_id:
+                        self._send_json(
+                            {"ok": False, "error": "Укажите Telegram Bot Token и Chat ID."},
+                            HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+                    resp = requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": "Отклик v3.0.0 · тестовое уведомление доставлено.",
+                        },
+                        timeout=10,
+                    )
+                    if resp.ok:
+                        _append_log("[TG] Тестовое сообщение отправлено.")
+                        self._send_json({"ok": True, "message": "Тестовое сообщение отправлено в Telegram."})
+                    else:
+                        self._send_json(
+                            {"ok": False, "error": f"Telegram API вернул HTTP {resp.status_code}."},
+                            HTTPStatus.BAD_REQUEST,
+                        )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/ai-setup/start":
@@ -3313,6 +3619,10 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             if path == "/api/learning-rules/ingest-critique":
                 try:
                     critique_text = str(body.get("critique_text") or "").strip()
+                    scope_hint = str(body.get("scope") or "").strip().lower()
+                    if scope_hint in ("scoring", "audit", "letter") and critique_text:
+                        scope_names = {"scoring": "скоринг", "audit": "аудит компании", "letter": "письма отклика"}
+                        critique_text = f"[Целевая область: {scope_names[scope_hint]}]\n{critique_text}"
                     req_pid = sanitize_profile_id(str(body.get("profile_id") or ""))
                     db_inst, _ = _resolve_db_and_output(base_dir)
 
@@ -3412,6 +3722,27 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/companies/unblacklist":
+                try:
+                    req_pid = sanitize_profile_id(str(body.get("profile_id") or "")) or load_gui_state(base_dir).profile_id
+                    comp_raw = str(body.get("company") or "").strip()
+                    if not comp_raw:
+                        raise ValueError("Не указано название компании.")
+                    db_inst, _ = _resolve_db_and_output(base_dir)
+                    bl_list = _remove_company_from_profile_blacklist(base_dir, req_pid, comp_raw, db_inst)
+                    _append_log(f"[BL] Компания «{comp_raw}» удалена из ЧС профиля '{req_pid}'")
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "company": comp_raw,
+                            "profile_id": req_pid,
+                            "company_blacklist": bl_list,
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/vacancies/rescore-borderline":
                 try:
                     req_pid = sanitize_profile_id(str(body.get("profile_id") or ""))
@@ -3429,7 +3760,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
 
                     if run_async:
                         task_id = _create_ai_task(
-                            ["Подготовка выборки пограничных вакансий", "Переоценка через движок v2.12", "Сохранение результатов в БД"],
+                            ["Подготовка выборки пограничных вакансий", "Переоценка через движок v3.0", "Сохранение результатов в БД"],
                             "Запускаю переоценку пограничных вакансий...",
                             initial_percent=5,
                         )
@@ -3616,7 +3947,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
-            if path == "/api/vacancies/deep-check":
+            if path in ("/api/vacancies/deep-check", "/api/vacancies/audit"):
                 try:
                     db_inst, _, vac_record = _resolve_or_upsert_vacancy(base_dir, body, persist=True)
                     if vac_record is None:
@@ -4033,6 +4364,17 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/scheduler/toggle":
+                try:
+                    action = str(body.get("action") or "").strip().lower()
+                    interval_hours = int(body.get("interval_hours") or 3)
+                    ok, msg, st = _toggle_windows_scheduler(base_dir, action, interval_hours)
+                    _append_log(f"[SCHED] {msg}")
+                    self._send_json({"ok": ok, "message": msg, **st}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/shutdown":
                 self._send_json({"ok": True})
                 srv = server_ref["srv"]
@@ -4118,8 +4460,8 @@ def run_gui_app(base_dir: Path) -> int:
     except Exception as exc:
         print(f"[WARN] Не удалось запустить фоновый поллер Telegram: {exc}")
 
-    print(f"=== GUI настройки открыт в браузере: {url} ===")
-    print("Чтобы закрыть, нажми 'Закрыть сервер' в браузере или Ctrl+C здесь.")
+    print(f"=== Отклик v{__version__} открыт в браузере: {url} ===")
+    print("Для остановки сервера закройте это окно или нажмите Ctrl+C")
     webbrowser.open(url)
     try:
         srv.serve_forever()

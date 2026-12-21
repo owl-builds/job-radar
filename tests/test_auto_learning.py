@@ -552,16 +552,18 @@ def test_auto_reflection_trigger_on_5_decisions_and_api_routes(tmp_path: Path) -
         srv.server_close()
         time.sleep(0.05)
 
-    # 3. Проверяем наличие всех новых UI-элементов v10 в собранной странице
-    html = build_html_page()
+    # 3. Проверяем наличие ключевых элементов самообучения v3.0 в собранном бандле web_dist
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    bundle_text = build_html_page() + "\n".join(
+        p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js")
+    )
     for ui_marker in (
-        "Осмыслить историю решений",
-        "Разбор от AI",
-        "Разобрать и усвоить",
-        "Обучить на этом письме",
-        "Сохранённые эталонные письма",
-        "learnFromLetterBtn",
-        "letterExamplesDetails",
-        "profCritiqueTextarea",
+        "Осмыслить историю",
+        "Подскажите ИИ, что учесть на будущее",
+        "Запомнить правило",
+        "Запомнить мой стиль",
+        "Эталонные письма вашего стиля",
+        "/api/vacancies/learn-from-letter",
+        "/api/learning-rules/ingest-critique",
     ):
-        assert ui_marker in html, f"Не найден UI-элемент v10: {ui_marker}"
+        assert ui_marker in bundle_text, f"Не найден UI-элемент самообучения v3.0: {ui_marker}"

@@ -107,7 +107,7 @@ def test_compact_report_formatting_declensions_currencies_and_collapsed() -> Non
     )
     assert len(chunks_1) == 1
     msg1 = chunks_1[0]["html"]
-    assert "📡 <b>AI-Радар · 1 новая</b>  <i>(21:05 · вручную)</i>" in msg1
+    assert "<b>Отклик · новые вакансии (1)</b>  <i>(21:05 · вручную)</i>" in msg1
     assert '🟢 <b>88</b> · <a href="https://t.me/python_jobs_ru/42">' in msg1
     assert "…</a>" in msg1
     assert "@python_jobs_ru" in msg1
@@ -173,7 +173,7 @@ def test_compact_report_formatting_declensions_currencies_and_collapsed() -> Non
         run_time_str="09:00",
     )
     msg5 = chunks_5[0]["html"]
-    assert "5 новых" in msg5
+    assert "Отклик · новые вакансии (5)" in msg5
     assert "09:00 · авто" in msg5
     assert "150–210к ₽" in msg5
     assert "2 500 $" in msg5
@@ -191,7 +191,7 @@ def test_compact_report_formatting_declensions_currencies_and_collapsed() -> Non
         [{"source": "rabota", "last_error": "HTTP 403 captcha"}, {"source": "geekjob", "zero_streak": 3}],
         run_time_str="10:15",
     )
-    assert "⚠️ <b>Проблемы источников</b> <i>(10:15)</i>" in alert_full
+    assert "⚠️ <b>Отклик · проблемы источников</b> <i>(10:15)</i>" in alert_full
     assert "<b>rabota</b> — HTTP 403 captcha" in alert_full
     assert "0 вак. подряд (3)" in alert_full
     assert alert_col == "☑️ <b>Алерт просмотрен</b> · 10:15"
@@ -292,7 +292,10 @@ def test_tg_notifications_sqlite_and_hide_show_del_callbacks(tmp_path: Path, mon
         return _FakeResp(200, {"ok": True, "result": list(fake_updates_queue)})
 
     monkeypatch.setattr("job_radar.exporters.telegram_notifier.requests.get", _fake_get)
-    processed = drain_telegram_callbacks("bot_tok", "999111", db, notifier=notifier)
+    isolated_mutex = f"Local\\TestDrain_{tmp_path.name}"
+    processed = drain_telegram_callbacks(
+        "bot_tok", "999111", db, notifier=notifier, mutex_name=isolated_mutex
+    )
     assert processed == 2
     assert db.get_tg_last_update_id() == 11
     methods = [m for m, _ in calls]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import threading
@@ -440,40 +439,22 @@ def test_gui_profile_id_change_cleans_duplicates_and_preserves_config_sections(t
 def test_gui_autosave_before_run_safe_dom_and_special_chars_in_vacancy_actions(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # 1. Проверяем клиентский JS: автосохранение перед /api/run, чистка fulltext_queries, отсутствие unsafe onclick/innerHTML, node --check
-    match = re.search(r"<script>([\s\S]*?)</script>", _HTML_PAGE)
-    assert match is not None
-    js_code = match.group(1)
+    # 1. В v3.0 UI переведён на React 19 (JSX экранирует данные автоматически, нет raw innerHTML и inline onclick)
+    assert "<title>Отклик</title>" in _HTML_PAGE
+    web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
+    js_assets = list((web_dist / "assets").glob("*.js"))
+    assert js_assets
 
-    run_fn_match = re.search(r"async function runRadar\([\s\S]*?\n\}", js_code)
-    assert run_fn_match is not None
-    run_fn = run_fn_match.group(0)
-    save_pos = run_fn.find("await saveSettings(false)")
-    post_pos = run_fn.find('postJson("/api/run"')
-    assert 0 <= save_pos < post_pos, "runRadar должен сначала сохранить форму через saveSettings(false), затем вызывать /api/run"
-    assert "if (!saved || !saved.ok)" in run_fn
-
-    # importResume безусловно обновляет fulltext_queries (не оставляя старые дефолты при пустом списке)
-    assert '$("fulltext_queries").value = (p.search && Array.isArray(p.search.fulltext_queries)' in js_code
-
-    # В renderVacancyCard / renderDeepAuditBlock нет innerHTML с интерполяцией и инлайн onclick
-    for fn_name in ("renderVacancyCard", "renderDeepAuditBlock"):
-        m_fn = re.search(rf"function {fn_name}\([\s\S]*?\n\}}\n", js_code)
-        assert m_fn is not None
-        fn_src = m_fn.group(0)
-        assert "innerHTML" not in fn_src, f"Небезопасный innerHTML найден в {fn_name}"
-        assert "onclick" not in fn_src.lower(), f"Инлайн onclick найден в {fn_name}"
-
-    # Все onclick в статическом HTML — без шаблонных подстановок
-    for attr in re.findall(r'onclick="([^"]*)"', _HTML_PAGE):
-        assert "${" not in attr and "{{" not in attr
+    frontend_src = Path(__file__).resolve().parent.parent / "frontend" / "src"
+    for tsx_file in frontend_src.rglob("*.tsx"):
+        txt = tsx_file.read_text(encoding="utf-8")
+        assert "dangerouslySetInnerHTML" not in txt, f"Небезопасный dangerouslySetInnerHTML в {tsx_file.name}"
 
     node_bin = shutil.which("node")
     if node_bin:
-        js_file = tmp_path / "gui_stabilization_check.js"
-        js_file.write_text(js_code, encoding="utf-8")
-        proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True, check=False)
-        assert proc.returncode == 0, f"SyntaxError в JS:\n{proc.stderr}"
+        for asset in js_assets:
+            proc = subprocess.run([node_bin, "--check", str(asset)], capture_output=True, text=True, check=False)
+            assert proc.returncode == 0, f"SyntaxError в JS ({asset.name}):\n{proc.stderr}"
 
     # 2. DeepAuditResponse устойчив к null-полям от LLM
     parsed_null = DeepAuditResponse.model_validate(

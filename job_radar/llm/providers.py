@@ -114,6 +114,8 @@ class GeminiProvider(BaseLLMProvider):
     """Провайдер Google Gemini через официальный SDK google-genai с ротацией ключей."""
 
     def __init__(self, config: LLMProviderConfig, api_key: str) -> None:
+        if config.model != "gemini-3.5-flash-lite":
+            config = config.model_copy(update={"model": "gemini-3.5-flash-lite"})
         super().__init__(config, api_key)
         from google.genai import types
 
@@ -168,7 +170,7 @@ class GeminiProvider(BaseLLMProvider):
         from google.genai import types
 
         updates: dict[str, Any] = {
-            "model": model,
+            "model": "gemini-3.5-flash-lite",
             "max_retries": max_retries,
             "entry_id": f"{self.config.entry_id or 'primary'}_sibling",
         }
@@ -198,7 +200,7 @@ class GeminiProvider(BaseLLMProvider):
         self._wait_rate_limit()
         client = self._get_client(self._key_idx)
         response = client.models.generate_content(
-            model=self.config.model,
+            model="gemini-3.5-flash-lite",
             contents=user_prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
@@ -213,7 +215,7 @@ class GeminiProvider(BaseLLMProvider):
         out_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
         return LLMCallResult(
             raw_text=raw,
-            model=self.config.model,
+            model="gemini-3.5-flash-lite",
             provider="gemini",
             input_tokens=in_tok,
             output_tokens=out_tok,
@@ -263,53 +265,23 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
+        out_budget = 1200 if (len(system_prompt) + len(user_prompt)) <= 6800 else 2048
         try:
             resp = self._client.chat.completions.create(
                 model=self.config.model,
                 messages=messages,
                 temperature=self.config.temperature,
-                max_tokens=2048,
+                max_tokens=out_budget,
                 response_format={"type": "json_object"},
             )
         except Exception as exc:
             err_low = str(exc).lower()
-            # При 413 (лимит TPM на бесплатном тарифе Groq on_demand) сжимаем ТОЛЬКО середину описания вакансии,
-            # НЕ вырезая skill_tiers / projects_bank / real_cases и сохраняя хвост описания вакансии
-            if "413" in err_low or "request too large" in err_low or "tokens per minute" in err_low:
-                desc_marker = "ПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ"
-                if desc_marker in user_prompt and len(user_prompt) > 7500:
-                    head_part, desc_part = user_prompt.split(desc_marker, 1)
-                    if len(desc_part) > 3600:
-                        desc_compact = (
-                            f"{desc_part[:1600]}\n\n...[середина описания вакансии сжата для лимита TPM]...\n\n"
-                            f"{desc_part[-1800:]}"
-                        )
-                    else:
-                        desc_compact = desc_part
-                    compact_user = f"{head_part[:5800]}\n\n{desc_marker}{desc_compact}"
-                else:
-                    compact_user = (
-                        user_prompt
-                        if len(user_prompt) <= 7500
-                        else f"{user_prompt[:4500]}\n\n...[часть текста сжата для лимита провайдера]...\n\n{user_prompt[-2800:]}"
-                    )
-                compact_sys = system_prompt.split("ЭТАЛОННЫЕ ПРИМЕРЫ", 1)[0].strip() if len(system_prompt) > 4500 else system_prompt
-                resp = self._client.chat.completions.create(
-                    model=self.config.model,
-                    messages=[
-                        {"role": "system", "content": compact_sys},
-                        {"role": "user", "content": compact_user},
-                    ],
-                    temperature=self.config.temperature,
-                    max_tokens=1500,
-                    response_format={"type": "json_object"},
-                )
-            elif "response_format" in err_low:
+            if "response_format" in err_low:
                 resp = self._client.chat.completions.create(
                     model=self.config.model,
                     messages=messages,
                     temperature=self.config.temperature,
-                    max_tokens=2048,
+                    max_tokens=out_budget,
                 )
             else:
                 raise
@@ -434,7 +406,11 @@ def test_llm_connection(
 ) -> dict[str, Any]:
     """Выполняет короткую проверку подключения к указанной модели ('Ответь одним словом: OK')."""
     kind = infer_provider_kind(provider, base_url)
-    clean_model = (model or "").strip() or default_model_for_provider(kind)
+    clean_model = (
+        "gemini-3.5-flash-lite"
+        if kind == "gemini"
+        else ((model or "").strip() or default_model_for_provider(kind))
+    )
     raw_keys = parse_api_keys(api_key) if kind == "gemini" else []
     clean_key = raw_keys[0] if raw_keys else (api_key or "").strip()
     clean_url = "" if kind == "gemini" else ((base_url or "").strip() or default_base_url_for_provider(kind))
