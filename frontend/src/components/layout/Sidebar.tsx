@@ -20,6 +20,7 @@ import type {
   ProfileSummary,
   SchedulerInfo,
   ThemeMode,
+  UpdateStatusResponse,
   VacancyItem,
 } from "../../api/types";
 import {
@@ -126,6 +127,9 @@ interface SidebarProps {
   pipelineLogLine?: string;
   schedulerInfo?: SchedulerInfo;
   onOpenAutopilot: () => void;
+  currentVersion?: string;
+  updateStatus?: UpdateStatusResponse | null;
+  onOpenUpdateModal?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -154,6 +158,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pipelineLogLine,
   schedulerInfo,
   onOpenAutopilot,
+  currentVersion = "4.3.0",
+  updateStatus,
+  onOpenUpdateModal,
 }) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -680,13 +687,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* 5. Нижняя пилюля статуса автопилота */}
-      <div className="px-4 py-3.5 border-t shrink-0" style={{ borderColor: "var(--border-hairline)" }}>
+      {/* 5. Нижняя пилюля статуса автопилота и строка версии/обновления */}
+      <div className="px-4 pt-3 pb-2.5 border-t shrink-0 space-y-2" style={{ borderColor: "var(--border-hairline)" }}>
         <button
           type="button"
           data-testid="sidebar-autopilot-pill"
           onClick={onOpenAutopilot}
-          className="w-full px-3.5 py-2.5 rounded-full border text-[12.5px] font-medium flex items-center justify-center gap-2 transition-opacity hover:opacity-90"
+          className="w-full px-3.5 py-2 rounded-full border text-[12.5px] font-medium flex items-center justify-center gap-2 transition-opacity hover:opacity-90"
           style={{
             backgroundColor: isPipelineRunning
               ? "var(--accent-soft)"
@@ -727,6 +734,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </>
           )}
         </button>
+
+        <div className="px-1 flex items-center justify-between gap-2 min-h-[20px]">
+          <span className="text-[11px] font-medium tabular-nums" style={{ color: "var(--text-muted)" }}>
+            v{currentVersion}
+          </span>
+          {updateStatus?.update_available && !updateStatus?.dismissed && (
+            <button
+              type="button"
+              data-testid="sidebar-update-badge"
+              onClick={onOpenUpdateModal}
+              className="h-5 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition-opacity hover:opacity-90 whitespace-nowrap"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                borderColor: "var(--accent-soft-border)",
+                color: "var(--accent-soft-text)",
+              }}
+              title="Открыть описание обновления"
+            >
+              <span>Доступна v{updateStatus.latest_version}</span>
+            </button>
+          )}
+        </div>
       </div>
     </aside>
   );

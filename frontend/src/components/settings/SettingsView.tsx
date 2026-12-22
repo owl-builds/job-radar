@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Cloud, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { AlertCircle, Check, Cloud, Loader2, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import type {
   AppStateResponse,
   GuiFormState,
@@ -40,6 +40,8 @@ interface SettingsViewProps {
   isPipelineRunning: boolean;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
   profiles: ProfileSummary[];
+  onCheckUpdates?: () => void;
+  checkingUpdates?: boolean;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -67,6 +69,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isPipelineRunning,
   onNotify,
   profiles,
+  onCheckUpdates,
+  checkingUpdates = false,
 }) => {
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [creatingProfile, setCreatingProfile] = useState(false);
@@ -338,44 +342,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               })}
             </div>
 
-            <div
-              data-testid="autosave-status"
-              className="pb-2.5 shrink-0 inline-flex items-center gap-1.5 text-[13px] select-none"
-              style={{
-                color:
-                  autoSaveStatus === "saved"
-                    ? "var(--status-high)"
-                    : autoSaveStatus === "error"
-                      ? "var(--status-danger)"
-                      : "var(--text-muted)",
-              }}
-            >
-              {autoSaveStatus === "saving" ? (
-                <>
-                  <Loader2 size={14} strokeWidth={2} className="animate-spin" />
-                  <span>Сохраняем...</span>
-                </>
-              ) : autoSaveStatus === "saved" ? (
-                <>
-                  <Check size={14.5} strokeWidth={2.4} />
-                  <span className="font-medium">Сохранено</span>
-                </>
-              ) : autoSaveStatus === "error" ? (
+            <div className="pb-2.5 shrink-0 inline-flex items-center gap-3.5 text-[13px] select-none">
+              {onCheckUpdates && (
                 <button
                   type="button"
-                  onClick={() => void performSilentSave(form)}
-                  className="inline-flex items-center gap-1.5 hover:underline font-medium"
-                  style={{ color: "var(--status-danger)" }}
+                  data-testid="btn-check-updates"
+                  disabled={checkingUpdates}
+                  onClick={onCheckUpdates}
+                  className="inline-flex items-center gap-1.5 font-medium transition-colors hover:underline disabled:opacity-60 whitespace-nowrap"
+                  style={{ color: "var(--accent-soft-text)" }}
+                  title="Проверить наличие новой версии на GitHub"
                 >
-                  <AlertCircle size={14} strokeWidth={2} />
-                  <span>Повторить сохранение</span>
+                  <RefreshCw size={13} strokeWidth={2} className={checkingUpdates ? "animate-spin" : ""} />
+                  <span>{checkingUpdates ? "Проверяем..." : "Проверить обновления"}</span>
                 </button>
-              ) : (
-                <>
-                  <Cloud size={14.5} strokeWidth={1.8} />
-                  <span>Автосохранение включено</span>
-                </>
               )}
+
+              <div
+                data-testid="autosave-status"
+                className="inline-flex items-center gap-1.5"
+                style={{
+                  color:
+                    autoSaveStatus === "saved"
+                      ? "var(--status-high)"
+                      : autoSaveStatus === "error"
+                        ? "var(--status-danger)"
+                        : "var(--text-muted)",
+                }}
+              >
+                {autoSaveStatus === "saving" ? (
+                  <>
+                    <Loader2 size={14} strokeWidth={2} className="animate-spin" />
+                    <span>Сохраняем...</span>
+                  </>
+                ) : autoSaveStatus === "saved" ? (
+                  <>
+                    <Check size={14.5} strokeWidth={2.4} />
+                    <span className="font-medium">Сохранено</span>
+                  </>
+                ) : autoSaveStatus === "error" ? (
+                  <button
+                    type="button"
+                    onClick={() => void performSilentSave(form)}
+                    className="inline-flex items-center gap-1.5 hover:underline font-medium"
+                    style={{ color: "var(--status-danger)" }}
+                  >
+                    <AlertCircle size={14} strokeWidth={2} />
+                    <span>Повторить сохранение</span>
+                  </button>
+                ) : (
+                  <>
+                    <Cloud size={14.5} strokeWidth={1.8} />
+                    <span>Автосохранение включено</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>

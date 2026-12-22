@@ -7,11 +7,13 @@ import type {
   LearningRule,
   LetterExample,
   ThemeMode,
+  UpdateStatusResponse,
   VacanciesResponse,
   VacancyItem,
 } from "./api/types";
 import { Sidebar, type InboxFilters } from "./components/layout/Sidebar";
 import { ToastHost, type SimpleToast, type UndoSkipState } from "./components/layout/ToastHost";
+import { UpdateModal } from "./components/layout/UpdateModal";
 import { InboxView } from "./components/inbox/InboxView";
 import { LinkedInPasteModal } from "./components/inbox/LinkedInPasteModal";
 import { ApplicationsView, type AppsFilterPill } from "./components/applications/ApplicationsView";
@@ -56,6 +58,9 @@ export const App: React.FC = () => {
   const [resumeRecModalOpen, setResumeRecModalOpen] = useState(false);
   const [resumeScratchModalOpen, setResumeScratchModalOpen] = useState(false);
   const [manualImportModalOpen, setManualImportModalOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusResponse | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   const [vacData, setVacData] = useState<VacanciesResponse | null>(null);
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -179,6 +184,13 @@ export const App: React.FC = () => {
           setIsPipelineRunning(Boolean(logSnap.running));
           if (logSnap.logs?.length) setPipelineLogLine(logSnap.logs[logSnap.logs.length - 1]);
         }
+        // Тихая фоновая проверка обновлений без всплывающих окон при старте
+        void api
+          .getUpdateStatus(false)
+          .then((upd) => {
+            if (active && upd) setUpdateStatus(upd);
+          })
+          .catch(() => null);
       } catch (err) {
         if (active) notify(err instanceof Error ? err.message : "Ошибка загрузки данных", "error");
       } finally {
@@ -563,6 +575,49 @@ export const App: React.FC = () => {
     setTriggerAction({ type, seq: Date.now() });
   }, []);
 
+  const handleCheckUpdates = useCallback(async () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      const upd = await api.getUpdateStatus(true);
+      setUpdateStatus(upd);
+      if (upd.update_available) {
+        setUpdateModalOpen(true);
+      } else if (!upd.ok && upd.error) {
+        notify(upd.error, "error");
+      } else {
+        notify(`Установлена актуальная версия v${upd.current_version}`, "success");
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Не удалось проверить обновления", "error");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, [checkingUpdates, notify]);
+
+  const handleDismissUpdate = useCallback(
+    async (version: string) => {
+      try {
+        await api.dismissUpdate(version);
+        setUpdateStatus((prev) => (prev ? { ...prev, dismissed: true } : prev));
+        setUpdateModalOpen(false);
+        notify(`Уведомление о v${version} скрыто до следующего релиза`, "info");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Не удалось скрыть обновление", "error");
+      }
+    },
+    [notify],
+  );
+
+  const handleApplyUpdate = useCallback(async (): Promise<boolean> => {
+    const res = await api.applyUpdate();
+    if (res.ok) {
+      notify("Обновление запущено. Перезапускаем Отклик...", "success");
+      return true;
+    }
+    throw new Error(res.error || "Не удалось применить обновление");
+  }, [notify]);
+
   // Нативный десктоп UX: глушим браузерное контекстное меню вне полей ввода и выделенного текста
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
@@ -719,6 +774,15 @@ export const App: React.FC = () => {
         />
       )}
 
+      {updateModalOpen && updateStatus && (
+        <UpdateModal
+          status={updateStatus}
+          onApply={handleApplyUpdate}
+          onDismissVersion={handleDismissUpdate}
+          onClose={() => setUpdateModalOpen(false)}
+        />
+      )}
+
       <ToastHost
           toast={toast}
           onDismissToast={() => setToast(null)}
@@ -786,6 +850,9 @@ export const App: React.FC = () => {
             setSettingsInitialTab("autopilot");
             setSection("settings");
           }}
+          currentVersion={updateStatus?.current_version || "4.3.0"}
+          updateStatus={updateStatus}
+          onOpenUpdateModal={() => setUpdateModalOpen(true)}
         />
 
         {/* Правая рабочая область текущего раздела */}
@@ -893,6 +960,8 @@ export const App: React.FC = () => {
             isPipelineRunning={isPipelineRunning}
             onNotify={notify}
             profiles={appState.profiles}
+            onCheckUpdates={() => void handleCheckUpdates()}
+            checkingUpdates={checkingUpdates}
           />
         )}
       </div>
@@ -938,6 +1007,15 @@ export const App: React.FC = () => {
           }}
           onClose={() => setManualImportModalOpen(false)}
           onNotify={notify}
+        />
+      )}
+
+      {updateModalOpen && updateStatus && (
+        <UpdateModal
+          status={updateStatus}
+          onApply={handleApplyUpdate}
+          onDismissVersion={handleDismissUpdate}
+          onClose={() => setUpdateModalOpen(false)}
         />
       )}
 

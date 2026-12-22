@@ -2847,6 +2847,19 @@ def _split_wall_of_text_to_bullets(paragraph: str) -> str:
     return "\n".join(bullets)
 
 
+_SKILL_DEDUP_STOPWORDS: frozenset[str] = frozenset(
+    {"и", "в", "во", "на", "по", "с", "со", "к", "для", "из", "от", "and", "or", "of", "in", "with"}
+)
+
+
+def _skill_token_set(text: str) -> frozenset[str]:
+    """Возвращает нормализованное множество значимых слов навыка (без регистра и союзов)."""
+    cleaned = str(text or "").lower().replace("ё", "е")
+    tokens = re.findall(r"[a-zа-я0-9+#.]+", cleaned)
+    meaningful = {tok for tok in tokens if tok not in _SKILL_DEDUP_STOPWORDS}
+    return frozenset(meaningful or tokens)
+
+
 def _build_deterministic_audit_edits(
     base_resume_text: str,
     pf: dict[str, Any],
@@ -2925,36 +2938,55 @@ def _build_deterministic_audit_edits(
 
     # 3. Keywords: вывод востребованных подтверждённых навыков из профиля в блок навыков/начало резюме
     missing_from_skills_line: list[str] = []
+    seen_missing_token_sets: list[frozenset[str]] = []
     resume_low = base_resume_text.lower().replace("ё", "е")
+    existing_segment_token_sets: list[frozenset[str]] = []
+    for raw_seg in re.split(r"[\n,;.|]+", base_resume_text):
+        seg_tokens = _skill_token_set(raw_seg)
+        if seg_tokens:
+            existing_segment_token_sets.append(seg_tokens)
+
+    skills_anchor: tuple[str, str] | None = None
+    for sec, line in blocks:
+        if any(k in sec.lower() for k in ("навык", "стек", "skill", "технолог")) or line.lower().startswith(
+            ("навыки:", "ключевые навыки:", "стек:", "skills:")
+        ):
+            skills_anchor = (sec, line)
+            break
+    if skills_anchor is None and blocks:
+        skills_anchor = blocks[0]
+    anchor_tokens = _skill_token_set(skills_anchor[1]) if skills_anchor is not None else frozenset()
+
     for h in highlight_skills:
         sk = h["skill"]
-        if sk.lower().replace("ё", "е") not in resume_low:
-            missing_from_skills_line.append(sk)
+        sk_low = sk.lower().replace("ё", "е")
+        sk_tokens = _skill_token_set(sk)
+        if sk_low in resume_low:
+            continue
+        if sk_tokens and (
+            sk_tokens <= anchor_tokens
+            or any(sk_tokens <= seg_t or sk_tokens == seg_t for seg_t in existing_segment_token_sets)
+            or any(sk_tokens == seen_t for seen_t in seen_missing_token_sets)
+        ):
+            continue
+        missing_from_skills_line.append(sk)
+        if sk_tokens:
+            seen_missing_token_sets.append(sk_tokens)
 
-    if missing_from_skills_line:
-        skills_anchor: tuple[str, str] | None = None
-        for sec, line in blocks:
-            if any(k in sec.lower() for k in ("навык", "стек", "skill", "технолог")) or line.lower().startswith(
-                ("навыки:", "ключевые навыки:", "стек:", "skills:")
-            ):
-                skills_anchor = (sec, line)
-                break
-        if skills_anchor is None and blocks:
-            skills_anchor = blocks[0]
-        if skills_anchor is not None:
-            sec, line = skills_anchor
-            add_str = ", ".join(missing_from_skills_line[:4])
-            if line.endswith("."):
-                after_kw = f"{line[:-1]}, {add_str}."
-            else:
-                after_kw = f"{line}, {add_str}" if len(line) < 120 else f"{line}\nКлючевые навыки: {add_str}"
-            _try_add(
-                sec,
-                line,
-                after_kw,
-                "Подняты подтверждённые навыки из профиля, которые регулярно встречаются в целевых вакансиях.",
-                "keywords",
-            )
+    if missing_from_skills_line and skills_anchor is not None:
+        sec, line = skills_anchor
+        add_str = ", ".join(missing_from_skills_line[:4])
+        if line.endswith("."):
+            after_kw = f"{line[:-1]}, {add_str}."
+        else:
+            after_kw = f"{line}, {add_str}" if len(line) < 120 else f"{line}\nКлючевые навыки: {add_str}"
+        _try_add(
+            sec,
+            line,
+            after_kw,
+            "Подняты подтверждённые навыки из профиля, которые регулярно встречаются в целевых вакансиях.",
+            "keywords",
+        )
 
     # 4. Impact: усиление пассивных/размытых формулировок обязанностей конкретными инструментами или результатом
     passive_re = re.compile(
@@ -2968,8 +3000,14 @@ def _build_deterministic_audit_edits(
         if passive_re.search(line) and len(line) <= 130:
             body_part = re.sub(r"^\s*[-*•]\s*", "", line).strip(" .")
             prefix = "- " if _BULLET_LINE_RE.match(line) else ""
-            # Подбираем подтверждённые инструменты, которых ещё нет в этой строке
-            extra_tools = [t for t in confirmed_tools if t.lower() not in body_part.lower()][:2]
+            # Подбираем подтверждённые инструменты, которых ещё нет в этой строке (по подстроке и токенам)
+            body_tokens = _skill_token_set(body_part)
+            extra_tools = [
+                t
+                for t in confirmed_tools
+                if t.lower() not in body_part.lower()
+                and not (_skill_token_set(t) and _skill_token_set(t) <= body_tokens)
+            ][:2]
             if extra_tools:
                 tools_str = ", ".join(extra_tools)
                 improved = (

@@ -637,3 +637,36 @@ export interface ResumeStudioBuildFromScratchResponse {
 export interface ResumeStudioApplyProfileResponse {
   ok: boolean;
 }
+
+/* ==================== КОНТРАКТЫ API v4.3 (АВТООБНОВЛЕНИЕ) ==================== */
+
+export interface UpdateStatusResponse {
+  ok: boolean;
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  dismissed: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name: string;
+  asset_size: number;
+  can_auto_apply: boolean;
+  reason?: string;
+  block_reason: string;
+  checked_at: string;
+  error?: string;
+}
+
+export interface UpdateDismissResponse {
+  ok: boolean;
+  dismissed_version: string;
+}
+
+export interface UpdateApplyResponse {
+  ok: boolean;
+  status: string;
+  version?: string;
+  backup_dir?: string;
+  reason?: string;
+  error?: string;
+}

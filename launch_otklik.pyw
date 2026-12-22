@@ -1,4 +1,4 @@
-"""Бесконсольный лаунчер настольного приложения Отклик v4.2."""
+"""Бесконсольный лаунчер настольного приложения Отклик v4.3."""
 
 from __future__ import annotations
 
@@ -209,7 +209,7 @@ def cmd_stop(base_dir: Path, *, wait_timeout: float = 5.0) -> int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Отклик v4.2 Desktop Launcher")
+    parser = argparse.ArgumentParser(description="Отклик v4.3 Desktop Launcher")
     parser.add_argument("--minimized", action="store_true", help="Запустить тихо только в трее")
     parser.add_argument("--background", action="store_true", help="Синоним --minimized")
     parser.add_argument("--browser", action="store_true", help="Открыть в обычной вкладке браузера")

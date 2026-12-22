@@ -28,6 +28,9 @@ import type {
   SchedulerInfo,
   SourceRejectionsResponse,
   TgPollerStatus,
+  UpdateApplyResponse,
+  UpdateDismissResponse,
+  UpdateStatusResponse,
   UserVacancyStatus,
   VacanciesResponse,
   VacancyDuplicatesResponse,
@@ -649,5 +652,20 @@ export const api = {
       "/api/v4/resume-studio/apply-profile",
       payload as Record<string, unknown>,
     );
+  },
+
+  /* ==================== МЕТОДЫ API v4.3 (АВТООБНОВЛЕНИЕ) ==================== */
+
+  getUpdateStatus(force = false): Promise<UpdateStatusResponse> {
+    const flag = force ? "1" : "0";
+    return requestJson<UpdateStatusResponse>(`/api/v4/updates/status?force=${flag}`);
+  },
+
+  dismissUpdate(version: string): Promise<UpdateDismissResponse> {
+    return postJson<UpdateDismissResponse>("/api/v4/updates/dismiss", { version });
+  },
+
+  applyUpdate(): Promise<UpdateApplyResponse> {
+    return postJson<UpdateApplyResponse>("/api/v4/updates/apply", {});
   },
 };

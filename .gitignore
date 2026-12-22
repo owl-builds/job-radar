@@ -14,6 +14,8 @@ google_credentials.json
 /output/
 /logs/
 /backups/
+/.backups/
+.update_state.json
 
 # Внутренние заметки и черновики разработки
 /.state/

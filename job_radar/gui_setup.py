@@ -2995,11 +2995,13 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 return
 
             if path.startswith("/api/v4/"):
+                client_ip = str(self.client_address[0]) if getattr(self, "client_address", None) else None
                 v4_res = handle_v4_get(
                     self.path,
                     base_dir=base_dir,
                     resolve_db_fn=_resolve_db_and_output,
                     resolve_profile_router_fn=_resolve_profile_and_router,
+                    client_ip=client_ip,
                 )
                 if v4_res is not None:
                     self._send_json(v4_res[0], v4_res[1])
@@ -4598,6 +4600,16 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
 
             if path.startswith("/api/v4/"):
                 client_ip = str(self.client_address[0]) if getattr(self, "client_address", None) else None
+
+                def _schedule_soft_shutdown() -> None:
+                    def _worker() -> None:
+                        time.sleep(0.5)
+                        srv_local = server_ref["srv"]
+                        if srv_local is not None:
+                            srv_local.shutdown()
+
+                    threading.Thread(target=_worker, daemon=True).start()
+
                 v4_res = handle_v4_post(
                     self.path,
                     body,
@@ -4606,6 +4618,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     resolve_profile_router_fn=_resolve_profile_and_router,
                     append_log=_append_log,
                     client_ip=client_ip,
+                    schedule_shutdown=_schedule_soft_shutdown,
                 )
                 if v4_res is not None:
                     self._send_json(v4_res[0], v4_res[1])

@@ -1,4 +1,4 @@
-"""Точка входа CLI для Отклик (Otklik) v4.2.0.
+"""Точка входа CLI для Отклик (Otklik) v4.3.0.
 
 Примеры запуска:
   python main.py --gui                                 # Простое GUI-окно настройки, правки и запуска
@@ -131,7 +131,7 @@ def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: P
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Отклик (Otklik) v4.2.0 - Ищет подходящие вакансии. Пишет честные отклики."
+        description="Отклик (Otklik) v4.3.0 - Ищет подходящие вакансии. Пишет честные отклики."
     )
     parser.add_argument("--gui", action="store_true", help="Открыть GUI-окно настройки, редактирования и запуска")
     parser.add_argument("--setup", action="store_true", help="Консольный мастер быстрой настройки")
