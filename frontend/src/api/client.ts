@@ -4,6 +4,9 @@ import type {
   DeepAudit,
   GuiFormState,
   InterviewPrepResponse,
+  KeysBundleExportResponse,
+  KeysBundleImportResponse,
+  KeysBundlePreviewResponse,
   LearningRule,
   LetterExample,
   LogsResponse,
@@ -482,5 +485,33 @@ export const api = {
       duplicate_count: count,
       duplicate_siblings: siblings,
     };
+  },
+
+  /* ==================== МЕТОДЫ API v4.1 (ЭКСПОРТ / ИМПОРТ КЛЮЧЕЙ) ==================== */
+
+  exportKeysBundle(payload: {
+    passphrase: string;
+    include_llm_keys: boolean;
+    include_telegram: boolean;
+    include_app_settings: boolean;
+  }): Promise<KeysBundleExportResponse> {
+    return postJson("/api/v4/keys-bundle/export", payload as Record<string, unknown>);
+  },
+
+  previewKeysBundle(payload: {
+    content: string;
+    passphrase: string;
+  }): Promise<KeysBundlePreviewResponse> {
+    return postJson("/api/v4/keys-bundle/preview", payload as Record<string, unknown>);
+  },
+
+  importKeysBundle(payload: {
+    content: string;
+    passphrase: string;
+    apply_llm_keys: boolean;
+    apply_telegram: boolean;
+    apply_app_settings: boolean;
+  }): Promise<KeysBundleImportResponse> {
+    return postJson("/api/v4/keys-bundle/import", payload as Record<string, unknown>);
   },
 };

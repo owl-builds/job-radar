@@ -4419,6 +4419,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 return
 
             if path.startswith("/api/v4/"):
+                client_ip = str(self.client_address[0]) if getattr(self, "client_address", None) else None
                 v4_res = handle_v4_post(
                     self.path,
                     body,
@@ -4426,6 +4427,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     resolve_db_fn=_resolve_db_and_output,
                     resolve_profile_router_fn=_resolve_profile_and_router,
                     append_log=_append_log,
+                    client_ip=client_ip,
                 )
                 if v4_res is not None:
                     self._send_json(v4_res[0], v4_res[1])

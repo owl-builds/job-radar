@@ -1,5 +1,6 @@
 # Секреты и локальные конфиги
 .env
+*.otklik-keys
 config.yaml
 *.local.yaml
 profiles/*.local.yaml

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from job_radar.config_schema import ProfileConfig, sanitize_profile_id
 from job_radar.db import VacancyDB
+from job_radar.keys_bundle import KeysBundleError, export_bundle, import_bundle, preview_bundle
 from job_radar.llm.router import LLMRouter
 from job_radar.normalization import is_real_company, make_fingerprint, normalize_company, normalize_title
 
@@ -1127,6 +1128,28 @@ def handle_v4_get(
     return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
 
 
+def _parse_bool_flag(value: Any, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    low = str(value).strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _is_loopback_client(client_ip: str | None) -> bool:
+    if not client_ip:
+        return True
+    ip = str(client_ip).strip().lower()
+    return ip in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+
 def handle_v4_post(
     raw_url_path: str,
     body: dict[str, Any],
@@ -1135,6 +1158,7 @@ def handle_v4_post(
     resolve_db_fn: Callable[[Path], tuple[VacancyDB, Path]],
     resolve_profile_router_fn: Callable[..., tuple[ProfileConfig, LLMRouter | None, Any]],
     append_log: Callable[[str], None] | None = None,
+    client_ip: str | None = None,
 ) -> tuple[dict[str, Any], int] | None:
     """Обрабатывает POST-маршруты /api/v4/*. Возвращает (payload, http_status) или None."""
     path = raw_url_path.split("?", 1)[0]
@@ -1142,6 +1166,102 @@ def handle_v4_post(
         return None
 
     safe_body = body if isinstance(body, dict) else {}
+
+    if path.startswith("/api/v4/keys-bundle/"):
+        if not _is_loopback_client(client_ip):
+            return (
+                {"ok": False, "error": "Операции с файлами ключей доступны только локально (127.0.0.1)."},
+                HTTPStatus.FORBIDDEN,
+            )
+
+        if path == "/api/v4/keys-bundle/export":
+            try:
+                passphrase = str(safe_body.get("passphrase") or "")
+                include_llm_keys = _parse_bool_flag(safe_body.get("include_llm_keys"), default=True)
+                include_telegram = _parse_bool_flag(safe_body.get("include_telegram"), default=False)
+                include_app_settings = _parse_bool_flag(safe_body.get("include_app_settings"), default=False)
+
+                result = export_bundle(
+                    passphrase,
+                    base_dir=base_dir,
+                    include_llm_keys=include_llm_keys,
+                    include_telegram=include_telegram,
+                    include_app_settings=include_app_settings,
+                )
+                if append_log is not None:
+                    prov_count = len(result["summary"].get("llm_providers") or [])
+                    append_log(f"[KEYS] Сформирован зашифрованный файл ключей (провайдеров ИИ: {prov_count}).")
+                return (
+                    {
+                        "ok": True,
+                        "filename": result["filename"],
+                        "content": result["content"],
+                        "summary": result["summary"],
+                    },
+                    HTTPStatus.OK,
+                )
+            except KeysBundleError as exc:
+                return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception:
+                logger.warning("Непредвиденная ошибка POST /api/v4/keys-bundle/export")
+                return (
+                    {"ok": False, "error": "Не удалось сформировать зашифрованный файл ключей"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+
+        if path == "/api/v4/keys-bundle/preview":
+            try:
+                content = str(safe_body.get("content") or "")
+                passphrase = str(safe_body.get("passphrase") or "")
+                summary = preview_bundle(content, passphrase)
+                return ({"ok": True, "summary": summary}, HTTPStatus.OK)
+            except KeysBundleError as exc:
+                return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception:
+                logger.warning("Непредвиденная ошибка POST /api/v4/keys-bundle/preview")
+                return ({"ok": False, "error": "Неверный пароль или файл повреждён"}, HTTPStatus.BAD_REQUEST)
+
+        if path == "/api/v4/keys-bundle/import":
+            try:
+                content = str(safe_body.get("content") or "")
+                passphrase = str(safe_body.get("passphrase") or "")
+                apply_llm_keys = _parse_bool_flag(safe_body.get("apply_llm_keys"), default=True)
+                apply_telegram = _parse_bool_flag(safe_body.get("apply_telegram"), default=False)
+                apply_app_settings = _parse_bool_flag(safe_body.get("apply_app_settings"), default=False)
+
+                applied_raw = import_bundle(
+                    content,
+                    passphrase,
+                    base_dir=base_dir,
+                    apply_llm_keys=apply_llm_keys,
+                    apply_telegram=apply_telegram,
+                    apply_app_settings=apply_app_settings,
+                )
+                applied = {
+                    "llm_keys_count": int(applied_raw["llm_keys_count"]),
+                    "providers": applied_raw["providers"],
+                    "telegram_updated": bool(applied_raw["telegram_updated"]),
+                    "settings_updated": bool(applied_raw["settings_updated"]),
+                }
+                if append_log is not None:
+                    append_log(
+                        "[KEYS] Загружены ключи из .otklik-keys "
+                        f"(ключей ИИ: {applied['llm_keys_count']}, "
+                        f"Telegram: {'да' if applied['telegram_updated'] else 'нет'}, "
+                        f"настройки: {'да' if applied['settings_updated'] else 'нет'})."
+                    )
+                return ({"ok": True, "applied": applied}, HTTPStatus.OK)
+            except KeysBundleError as exc:
+                return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception:
+                logger.warning("Непредвиденная ошибка POST /api/v4/keys-bundle/import")
+                return (
+                    {"ok": False, "error": "Не удалось загрузить ключи из файла"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+
+        return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
+
     raw_pid = str(safe_body.get("profile_id") or "").strip()
     req_pid = sanitize_profile_id(raw_pid) if raw_pid else None
 

@@ -434,6 +434,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               saving={saving}
               onChangeForm={onChangeForm}
               onSaveForm={handleSaveVoid}
+              onReloadAll={onReloadAll}
               onNotify={onNotify}
             />
           )}

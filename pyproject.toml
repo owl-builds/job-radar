@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "4.0.0"
+version = "4.1.0"
 description = "Отклик (Otklik) v4.0 — настольный карьерный помощник с Windows Tray, аналитикой рынка, дедупликацией 10 площадок, шпаргалкой к собеседованию и честным генератором писем без ИИ-клише"
 readme = "README.md"
 requires-python = ">=3.10"

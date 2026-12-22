@@ -453,3 +453,44 @@ export interface InterviewPrepResponse {
   vacancy?: VacancyItem;
   llm_model?: string;
 }
+
+/* ==================== КОНТРАКТЫ API v4.1 (ЭКСПОРТ / ИМПОРТ КЛЮЧЕЙ) ==================== */
+
+export interface KeysBundleProviderSummary {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface KeysBundleSummary {
+  created_at: string;
+  app_version: string;
+  llm_providers: KeysBundleProviderSummary[];
+  total_llm_keys?: number;
+  gemini_keys_count?: number;
+  has_llm_keys?: boolean;
+  has_telegram: boolean;
+  has_app_settings: boolean;
+}
+
+export interface KeysBundleExportResponse {
+  ok: boolean;
+  filename: string;
+  content: string;
+  summary: KeysBundleSummary;
+}
+
+export interface KeysBundlePreviewResponse {
+  ok: boolean;
+  summary: KeysBundleSummary;
+}
+
+export interface KeysBundleImportResponse {
+  ok: boolean;
+  applied: {
+    llm_keys_count: number;
+    providers: KeysBundleProviderSummary[];
+    telegram_updated: boolean;
+    settings_updated: boolean;
+  };
+}
