@@ -1697,7 +1697,7 @@ class VacancyDB:
                 f"""
                 SELECT * FROM vacancies
                 WHERE profile_id = ?
-                  AND status = 'scored'
+                  AND status IN ('scored', 'new')
                   AND score >= ?
                   AND TRIM(COALESCE(cover_letter, '')) = ''
                   AND COALESCE(has_test, 0) = 0
@@ -2133,7 +2133,7 @@ class VacancyDB:
                 f"""
                 SELECT * FROM vacancies
                 WHERE profile_id = ?
-                  AND status = 'scored'
+                  AND status IN ('scored', 'new')
                   AND score >= ?
                   AND sent_to_telegram = 0
                   AND user_stage != 'hidden'
@@ -2192,7 +2192,7 @@ class VacancyDB:
                 f"""
                 SELECT * FROM vacancies
                 WHERE profile_id = ?
-                  AND status = 'scored'
+                  AND status IN ('scored', 'new')
                   AND score >= ?
                   AND exported_to_sheets = 0
                   {audit_clause}
@@ -3061,15 +3061,30 @@ class VacancyDB:
         return unhealthy
 
     def save_skipped(self, profile_id: str, vac_dict: dict[str, Any], reason: str) -> int:
-        """Сохраняет отсеянную после hydration вакансию (status='skipped'), чтобы не качать её повторно."""
+        """Сохраняет отсеянную фильтром вакансию (status='skipped'), не затирая уже оценённые карточки."""
+        pid = str(profile_id or "default")
+        src = str(vac_dict.get("source") or "")
+        ext_id = str(vac_dict.get("external_id") or "")
+        if src and ext_id:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT id, status, user_status FROM vacancies WHERE profile_id = ? AND source = ? AND external_id = ?",
+                    (pid, src, ext_id),
+                ).fetchone()
+                if existing is not None:
+                    ex_status = str(existing["status"] or "")
+                    ex_user_status = str(existing["user_status"] or "new")
+                    if ex_status in ("scored", "new") or ex_user_status != "new":
+                        return int(existing["id"])
+        clean_reason = str(reason or "Отсеяно фильтром").replace("—", "-").replace("–", "-").strip()
         return self.upsert_vacancy(
             {
                 **vac_dict,
-                "profile_id": profile_id,
+                "profile_id": pid,
                 "status": "skipped",
                 "score": 0,
-                "summary": reason[:300],
-                "cons": reason[:200],
+                "summary": clean_reason[:300],
+                "cons": clean_reason[:200],
             }
         )
 
@@ -3115,10 +3130,10 @@ class VacancyDB:
                 SELECT
                     CASE WHEN instr(source, ':') > 0 THEN substr(source, 1, instr(source, ':') - 1) ELSE source END AS source_group,
                     COUNT(*) AS total,
-                    SUM(CASE WHEN status = 'scored' THEN 1 ELSE 0 END) AS scored,
+                    SUM(CASE WHEN status IN ('scored', 'new') THEN 1 ELSE 0 END) AS scored,
                     SUM(CASE WHEN status = 'ai_error' THEN 1 ELSE 0 END) AS ai_errors,
-                    ROUND(AVG(CASE WHEN status = 'scored' THEN score END), 1) AS avg_score,
-                    MAX(CASE WHEN status = 'scored' THEN score ELSE 0 END) AS max_score,
+                    ROUND(AVG(CASE WHEN status IN ('scored', 'new') THEN score END), 1) AS avg_score,
+                    MAX(CASE WHEN status IN ('scored', 'new') THEN score ELSE 0 END) AS max_score,
                     SUM(sent_to_telegram) AS sent_tg
                 FROM vacancies
                 {where}
@@ -3137,7 +3152,7 @@ class VacancyDB:
                 f"""
                 SELECT
                     COUNT(*) AS total,
-                    SUM(CASE WHEN status = 'scored' THEN 1 ELSE 0 END) AS scored,
+                    SUM(CASE WHEN status IN ('scored', 'new') THEN 1 ELSE 0 END) AS scored,
                     SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_queue,
                     SUM(CASE WHEN status = 'ai_error' THEN 1 ELSE 0 END) AS ai_errors,
                     SUM(CASE WHEN sent_to_telegram = 1 THEN 1 ELSE 0 END) AS sent_to_telegram,

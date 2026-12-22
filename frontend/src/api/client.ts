@@ -1,6 +1,7 @@
 import type {
   AiTaskSnapshot,
   AppStateResponse,
+  CompanyBlacklistV4Response,
   DeepAudit,
   GuiFormState,
   InterviewPrepResponse,
@@ -10,10 +11,22 @@ import type {
   LearningRule,
   LetterExample,
   LogsResponse,
+  ManualImportVacancyRequest,
+  ManualImportVacancyResponse,
   MarketInsightsResponse,
+  MarketPresetRequest,
+  MarketPresetResponse,
   ProfileSummary,
+  RestoreVacancyResponse,
   ResumeRecommendationsResponse,
+  ResumeStudioApplyProfileResponse,
+  ResumeStudioAssembleResponse,
+  ResumeStudioAuditResponse,
+  ResumeStudioBuildFromScratchRequest,
+  ResumeStudioBuildFromScratchResponse,
+  ResumeStudioExportDocxResponse,
   SchedulerInfo,
+  SourceRejectionsResponse,
   TgPollerStatus,
   UserVacancyStatus,
   VacanciesResponse,
@@ -513,5 +526,128 @@ export const api = {
     apply_app_settings: boolean;
   }): Promise<KeysBundleImportResponse> {
     return postJson("/api/v4/keys-bundle/import", payload as Record<string, unknown>);
+  },
+
+  /* ==================== МЕТОДЫ API v4.2 ==================== */
+
+  getSourceRejections(params: {
+    source?: string;
+    limit?: number;
+    profile_id?: string;
+  } = {}): Promise<SourceRejectionsResponse> {
+    const sp = new URLSearchParams();
+    if (params.source) sp.set("source", params.source);
+    sp.set("limit", String(params.limit ?? 80));
+    if (params.profile_id) sp.set("profile_id", params.profile_id);
+    return requestJson<SourceRejectionsResponse>(`/api/v4/sources/rejections?${sp.toString()}`);
+  },
+
+  restoreVacancy(id: number): Promise<RestoreVacancyResponse> {
+    return postJson<RestoreVacancyResponse>(`/api/v4/vacancies/${encodeURIComponent(String(id))}/restore`, {});
+  },
+
+  async updateCompanyBlacklistV4(payload: {
+    action: "add" | "remove";
+    company: string;
+    profile_id?: string;
+    id?: number;
+    url?: string;
+  }): Promise<CompanyBlacklistV4Response> {
+    try {
+      return await postJson<CompanyBlacklistV4Response>("/api/v4/company-blacklist", {
+        action: payload.action,
+        company: payload.company,
+        ...(payload.profile_id ? { profile_id: payload.profile_id } : {}),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (/404|Not Found/i.test(msg)) {
+        if (payload.action === "add") {
+          const fallback = await postJson<{ ok: boolean; company_blacklist: string[] }>(
+            "/api/companies/blacklist",
+            {
+              profile_id: payload.profile_id,
+              company: payload.company,
+              id: payload.id,
+              url: payload.url,
+            },
+          );
+          return { ok: fallback.ok, company_blacklist: fallback.company_blacklist || [] };
+        }
+        const fallback = await postJson<{ ok: boolean; company_blacklist: string[] }>(
+          "/api/companies/unblacklist",
+          {
+            profile_id: payload.profile_id,
+            company: payload.company,
+          },
+        );
+        return { ok: fallback.ok, company_blacklist: fallback.company_blacklist || [] };
+      }
+      throw err;
+    }
+  },
+
+  manualImportVacancy(payload: ManualImportVacancyRequest): Promise<ManualImportVacancyResponse> {
+    return postJson<ManualImportVacancyResponse>(
+      "/api/v4/vacancies/manual-import",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  applyMarketPreset(payload: MarketPresetRequest): Promise<MarketPresetResponse> {
+    return postJson<MarketPresetResponse>(
+      "/api/v4/market-preset",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  auditResumeStudio(payload: {
+    vacancy_id?: number;
+    profile_id?: string;
+  } = {}): Promise<ResumeStudioAuditResponse> {
+    return postJson<ResumeStudioAuditResponse>(
+      "/api/v4/resume-studio/audit",
+      payload as Record<string, unknown>,
+    );
+  },
+
+  assembleResumeStudio(payload: {
+    base_resume_text: string;
+    accepted_edits: { id: string; before: string; after: string; section: string }[];
+  }): Promise<ResumeStudioAssembleResponse> {
+    return postJson<ResumeStudioAssembleResponse>(
+      "/api/v4/resume-studio/assemble",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  exportResumeDocx(payload: {
+    resume_text: string;
+    full_name?: string;
+    target_role?: string;
+  }): Promise<ResumeStudioExportDocxResponse> {
+    return postJson<ResumeStudioExportDocxResponse>(
+      "/api/v4/resume-studio/export-docx",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  buildResumeFromScratch(
+    payload: ResumeStudioBuildFromScratchRequest,
+  ): Promise<ResumeStudioBuildFromScratchResponse> {
+    return postJson<ResumeStudioBuildFromScratchResponse>(
+      "/api/v4/resume-studio/build-from-scratch",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  applyResumeToProfile(payload: {
+    resume_text: string;
+    profile_id?: string;
+  }): Promise<ResumeStudioApplyProfileResponse> {
+    return postJson<ResumeStudioApplyProfileResponse>(
+      "/api/v4/resume-studio/apply-profile",
+      payload as Record<string, unknown>,
+    );
   },
 };

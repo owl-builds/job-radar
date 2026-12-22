@@ -750,3 +750,108 @@ export function formatInterviewPrepForCopy(
 
   return lines.join("\n").trim();
 }
+
+export function detectBrowserTzOffsetHours(): number {
+  try {
+    const mins = -new Date().getTimezoneOffset();
+    const hours = Math.round(mins / 60);
+    if (hours >= -12 && hours <= 14) return hours;
+  } catch {
+    // ignore
+  }
+  return 3;
+}
+
+interface PyWebViewWindow extends Window {
+  pywebview?: {
+    api?: {
+      save_file?: (filename: string, contentB64: string) => Promise<unknown> | unknown;
+    };
+  };
+}
+
+/**
+ * Сохраняет base64-файл (.docx) через pywebview API (если доступен в десктоп-оболочке)
+ * либо через стандартное скачивание Blob в браузере.
+ */
+export async function saveBase64File(
+  filename: string,
+  contentB64: string,
+  mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+): Promise<boolean> {
+  const safeName = (filename || "resume.docx").trim();
+  const win = window as PyWebViewWindow;
+
+  if (win.pywebview?.api?.save_file) {
+    try {
+      const res = await win.pywebview.api.save_file(safeName, contentB64);
+      if (res !== false) return true;
+    } catch {
+      // Переходим на fallback через Blob
+    }
+  }
+
+  try {
+    const binary = atob(contentB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = safeName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Создаёт временный чистый лист резюме в document.body и открывает системный диалог
+ * сохранения в PDF (@media print скрывает весь UI и печатает только этот лист).
+ */
+export function printResumeToPdf(resumeText: string, title?: string, subtitle?: string): void {
+  const existing = document.getElementById("otklik-resume-print-sheet");
+  if (existing) existing.remove();
+
+  const sheet = document.createElement("div");
+  sheet.id = "otklik-resume-print-sheet";
+  sheet.className = "resume-print-sheet";
+
+  if (title?.trim()) {
+    const h1 = document.createElement("h1");
+    h1.textContent = title.trim();
+    sheet.appendChild(h1);
+  }
+  if (subtitle?.trim()) {
+    const sub = document.createElement("div");
+    sub.className = "resume-print-subtitle";
+    sub.textContent = subtitle.trim();
+    sheet.appendChild(sub);
+  }
+  const pre = document.createElement("div");
+  pre.className = "resume-print-body";
+  pre.textContent = resumeText;
+  sheet.appendChild(pre);
+
+  document.body.appendChild(sheet);
+
+  const cleanup = () => {
+    sheet.remove();
+    window.removeEventListener("afterprint", cleanup);
+  };
+  window.addEventListener("afterprint", cleanup);
+  window.print();
+  // Запасная очистка, если afterprint не сработает в конкретном WebView
+  window.setTimeout(() => {
+    if (document.getElementById("otklik-resume-print-sheet")) {
+      sheet.remove();
+    }
+  }, 60000);
+}

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "4.1.0"
-description = "Отклик (Otklik) v4.0 — настольный карьерный помощник с Windows Tray, аналитикой рынка, дедупликацией 10 площадок, шпаргалкой к собеседованию и честным генератором писем без ИИ-клише"
+version = "4.2.0"
+description = "Отклик (Otklik) v4.2.0 - настольный карьерный помощник с нативным окном WebView2, системным треем Windows, аналитикой рынка, Resume Studio v2, дедупликацией 13 площадок и честным генератором писем"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -24,6 +24,7 @@ dependencies = [
     "gspread>=6.1.4",
     "google-auth>=2.35.0",
     "pypdf>=5.0.0",
+    "pywebview>=5.0",
 ]
 
 [project.optional-dependencies]

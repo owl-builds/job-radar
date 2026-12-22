@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  FilePlus2,
   FileText,
   Loader2,
   Pencil,
@@ -10,7 +11,14 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { AiTaskSnapshot, GuiFormState } from "../../api/types";
+import type {
+  AiTaskSnapshot,
+  GenderMode,
+  GuiFormState,
+  ProfessionDomain,
+  TargetLanguage,
+  TargetMarket,
+} from "../../api/types";
 
 interface ResumeProfileTabProps {
   form: GuiFormState;
@@ -19,6 +27,8 @@ interface ResumeProfileTabProps {
   onToggleProfile: (profileId: string, enabled: boolean) => Promise<void>;
   onReloadAll: () => Promise<void>;
   onOpenResumeRecommendations?: () => void;
+  onOpenResumeFromScratch?: () => void;
+  onBlacklistChanged?: (bl: string[]) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -587,7 +597,8 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
   return (
     <div
       data-testid={testId}
-      className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+      className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+      style={{ backgroundColor: "var(--backdrop)" }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -597,7 +608,7 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
         aria-modal="true"
         className={`w-full ${widthClass} max-h-[86vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden`}
         style={{
-          backgroundColor: "var(--bg-surface)",
+          backgroundColor: "var(--bg-elevated)",
           borderColor: "var(--border-strong)",
         }}
       >
@@ -694,7 +705,7 @@ const StepCard: React.FC<StepCardProps> = ({ step, title, headerAction, children
     }}
   >
     <div
-      className="px-6 py-3.5 border-b flex items-center justify-between gap-3"
+      className="px-5 py-2.5 border-b flex items-center justify-between gap-3"
       style={{ borderColor: "var(--border-hairline)" }}
     >
       <div className="flex items-center gap-3 min-w-0">
@@ -728,7 +739,7 @@ interface SettingRowProps {
 
 const SettingRow: React.FC<SettingRowProps> = ({ label, children, action }) => (
   <div
-    className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-5"
+    className="px-5 py-2 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-5"
     style={{ borderColor: "var(--border-hairline)" }}
   >
     <div
@@ -749,12 +760,17 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
   onToggleProfile,
   onReloadAll,
   onOpenResumeRecommendations,
+  onOpenResumeFromScratch,
+  onBlacklistChanged,
   onNotify,
 }) => {
   const [uploadedName, setUploadedName] = useState<string>("");
   const [resumeTask, setResumeTask] = useState<AiTaskSnapshot | null>(null);
   const [openModal, setOpenModal] = useState<ModalKind>(null);
   const [draft, setDraft] = useState<GuiFormState>(form);
+  const [presetLoading, setPresetLoading] = useState(false);
+  const [newExcludedCompany, setNewExcludedCompany] = useState("");
+  const [blacklistBusy, setBlacklistBusy] = useState(false);
 
   // Состояние модалки «Навыки и честность»
   const [skillsTab, setSkillsTab] = useState<SkillsModalTab>("hands_on");
@@ -1055,11 +1071,95 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
 
   const shortSalaryText = formatSalaryExpectationShort(form.salary_expectation);
 
+  const handleApplyMarketPreset = async (
+    nextMarket: TargetMarket,
+    nextLang: TargetLanguage,
+    nextDomain: ProfessionDomain,
+  ) => {
+    setPresetLoading(true);
+    const updatedBase: GuiFormState = {
+      ...form,
+      target_market: nextMarket,
+      target_language: nextLang,
+      language: nextLang,
+      profession_domain: nextDomain,
+    };
+    onChangeForm(updatedBase);
+    try {
+      const res = await api.applyMarketPreset({
+        target_market: nextMarket,
+        target_language: nextLang,
+        profession_domain: nextDomain,
+        profile_id: form.profile_id,
+      });
+      if (res.enabled_sources) {
+        const nextWithSources: GuiFormState = {
+          ...updatedBase,
+          enabled_sources: res.enabled_sources,
+        };
+        onChangeForm(nextWithSources);
+        const cnt = Object.values(res.enabled_sources).filter(Boolean).length;
+        onNotify(`Набор площадок обновлён под выбранный рынок и сферу (активно: ${cnt})`, "success");
+      }
+    } catch {
+      // Поля рынка/языка/сферы всё равно сохранятся через автосохранение
+    } finally {
+      setPresetLoading(false);
+    }
+  };
+
+  const handleAddExcludedCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const comp = newExcludedCompany.trim();
+    if (!comp || blacklistBusy) return;
+    setBlacklistBusy(true);
+    try {
+      const res = await api.updateCompanyBlacklistV4({
+        action: "add",
+        company: comp,
+        profile_id: form.profile_id,
+      });
+      const nextBl = res.company_blacklist || [...(form.company_blacklist || []), comp];
+      onChangeForm({ ...form, company_blacklist: nextBl });
+      if (onBlacklistChanged) onBlacklistChanged(nextBl);
+      setNewExcludedCompany("");
+      onNotify(`Компания «${comp}» исключена из поиска`, "success");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Не удалось исключить компанию", "error");
+    } finally {
+      setBlacklistBusy(false);
+    }
+  };
+
+  const handleRemoveExcludedCompany = async (comp: string) => {
+    if (blacklistBusy) return;
+    setBlacklistBusy(true);
+    try {
+      const res = await api.updateCompanyBlacklistV4({
+        action: "remove",
+        company: comp,
+        profile_id: form.profile_id,
+      });
+      const nextBl = res.company_blacklist || (form.company_blacklist || []).filter((x) => x !== comp);
+      onChangeForm({ ...form, company_blacklist: nextBl });
+      if (onBlacklistChanged) onBlacklistChanged(nextBl);
+      onNotify(`Компания «${comp}» убрана из исключений`, "info");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Не удалось убрать компанию", "error");
+    } finally {
+      setBlacklistBusy(false);
+    }
+  };
+
   const actionBtnClass =
     "btn-outline h-8.5 min-w-[112px] px-3.5 rounded-lg text-[13px] font-medium inline-flex items-center justify-center whitespace-nowrap";
 
+  const activeMarket: TargetMarket = form.target_market || (form.language === "en" ? "global_en" : "ru");
+  const activeDomain: ProfessionDomain = form.profession_domain || "general";
+  const activeGender: GenderMode = form.gender_mode || "auto";
+
   return (
-    <div className="space-y-4.5" data-testid="settings-tab-profile">
+    <div className="space-y-3" data-testid="settings-tab-profile">
       {/* Скрытый input для загрузки резюме */}
       <input
         ref={fileRef}
@@ -1077,22 +1177,35 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
         step={1}
         title="Шаг 1. Резюме и визитка"
         headerAction={
-          onOpenResumeRecommendations ? (
-            <button
-              type="button"
-              data-testid="btn-resume-recommendations"
-              onClick={onOpenResumeRecommendations}
-              className="h-8 px-3 rounded-lg border text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-opacity hover:opacity-90 whitespace-nowrap"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                borderColor: "var(--accent-soft-border)",
-                color: "var(--accent-soft-text)",
-              }}
-            >
-              <Sparkles size={13.5} strokeWidth={2} />
-              <span>Усилить под рынок</span>
-            </button>
-          ) : undefined
+          <div className="flex items-center gap-2">
+            {onOpenResumeFromScratch && (
+              <button
+                type="button"
+                data-testid="btn-resume-from-scratch"
+                onClick={onOpenResumeFromScratch}
+                className="btn-outline h-8 px-3 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <FilePlus2 size={13.5} strokeWidth={1.9} />
+                <span>Создать резюме с нуля</span>
+              </button>
+            )}
+            {onOpenResumeRecommendations && (
+              <button
+                type="button"
+                data-testid="btn-resume-recommendations"
+                onClick={onOpenResumeRecommendations}
+                className="h-8 px-3 rounded-lg border text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-opacity hover:opacity-90 whitespace-nowrap"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--accent-soft-border)",
+                  color: "var(--accent-soft-text)",
+                }}
+              >
+                <Sparkles size={13.5} strokeWidth={2} />
+                <span>Усилить под рынок</span>
+              </button>
+            )}
+          </div>
         }
       >
         <SettingRow
@@ -1324,6 +1437,103 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
           </div>
         </SettingRow>
 
+        <SettingRow label="Рынок, язык и сфера">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "ru" as const, lang: "ru" as const, label: "РФ (русский)" },
+                { id: "cis" as const, lang: "ru" as const, label: "СНГ" },
+                { id: "global_en" as const, lang: "en" as const, label: "Международный (EN)" },
+              ] as const
+            ).map((opt) => {
+              const active = activeMarket === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-profile-market={opt.id}
+                  disabled={presetLoading}
+                  onClick={() => void handleApplyMarketPreset(opt.id, opt.lang, activeDomain)}
+                  className="h-8 px-2.5 rounded-lg border text-[13px] font-medium inline-flex items-center gap-1 transition-colors"
+                  style={{
+                    backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                    borderColor: active ? "var(--accent-soft-border)" : "var(--border-hairline)",
+                    color: active ? "var(--accent-soft-text)" : "var(--text-secondary)",
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {active && <Check size={13} strokeWidth={2.3} />}
+                </button>
+              );
+            })}
+
+            <span className="w-px h-4 mx-1" style={{ backgroundColor: "var(--border-strong)" }} />
+
+            {(
+              [
+                { id: "it" as const, label: "IT" },
+                { id: "business_ved" as const, label: "Бизнес и ВЭД" },
+                { id: "general" as const, label: "Общая" },
+                { id: "creative" as const, label: "Креатив" },
+              ] as const
+            ).map((opt) => {
+              const active = activeDomain === opt.id;
+              const nextLang: TargetLanguage = activeMarket === "global_en" ? "en" : "ru";
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-profile-domain={opt.id}
+                  disabled={presetLoading}
+                  onClick={() => void handleApplyMarketPreset(activeMarket, nextLang, opt.id)}
+                  className="h-8 px-2.5 rounded-lg border text-[13px] font-medium inline-flex items-center gap-1 transition-colors"
+                  style={{
+                    backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                    borderColor: active ? "var(--accent-soft-border)" : "var(--border-hairline)",
+                    color: active ? "var(--accent-soft-text)" : "var(--text-secondary)",
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {active && <Check size={13} strokeWidth={2.3} />}
+                </button>
+              );
+            })}
+            {presetLoading && <Loader2 size={14} className="animate-spin ml-1" style={{ color: "var(--text-muted)" }} />}
+          </div>
+        </SettingRow>
+
+        <SettingRow label="Род для писем">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "auto" as const, label: "Авто (из резюме)" },
+                { id: "female" as const, label: "Женский" },
+                { id: "male" as const, label: "Мужской" },
+                { id: "neutral" as const, label: "Нейтральный" },
+              ] as const
+            ).map((opt) => {
+              const active = activeGender === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-profile-gender={opt.id}
+                  onClick={() => onChangeForm({ ...form, gender_mode: opt.id })}
+                  className="h-8 px-2.5 rounded-lg border text-[13px] font-medium inline-flex items-center gap-1 transition-colors"
+                  style={{
+                    backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                    borderColor: active ? "var(--accent-soft-border)" : "var(--border-hairline)",
+                    color: active ? "var(--accent-soft-text)" : "var(--text-secondary)",
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {active && <Check size={13} strokeWidth={2.3} />}
+                </button>
+              );
+            })}
+          </div>
+        </SettingRow>
+
         <SettingRow
           label="Чего избегать"
           action={
@@ -1426,6 +1636,58 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
             <span>Скрыто из писем ({excludedCount})</span>
             <span style={{ color: "var(--text-muted)" }}>·</span>
             <span>Смежные роли ({nonTargetCount})</span>
+          </div>
+        </SettingRow>
+        <SettingRow label="Исключённые компании">
+          <div className="space-y-2">
+            <form onSubmit={handleAddExcludedCompany} className="flex items-center gap-2 max-w-[440px]">
+              <input
+                value={newExcludedCompany}
+                onChange={(e) => setNewExcludedCompany(e.target.value)}
+                placeholder="Название компании, которую скрывать навсегда..."
+                className="flex-1 h-8.5 px-3 rounded-lg border text-[13px] outline-none"
+                style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
+              />
+              <button
+                type="submit"
+                disabled={!newExcludedCompany.trim() || blacklistBusy}
+                className="btn-outline h-8.5 px-3 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1 shrink-0"
+              >
+                <Plus size={13} strokeWidth={2.1} />
+                <span>Исключить</span>
+              </button>
+            </form>
+
+            {(form.company_blacklist || []).length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="profile-excluded-companies">
+                {(form.company_blacklist || []).map((comp) => (
+                  <span
+                    key={comp}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[12.5px] font-medium"
+                    style={{
+                      backgroundColor: "var(--flag-tag-bg)",
+                      borderColor: "var(--flag-tag-border)",
+                      color: "var(--flag-tag-text)",
+                    }}
+                  >
+                    <span>{comp}</span>
+                    <button
+                      type="button"
+                      disabled={blacklistBusy}
+                      onClick={() => void handleRemoveExcludedCompany(comp)}
+                      className="opacity-70 hover:opacity-100 shrink-0"
+                      aria-label={`Убрать ${comp} из исключённых`}
+                    >
+                      <X size={12} strokeWidth={2.1} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                Исключённых компаний пока нет. Их также можно скрывать прямо из карточки вакансии.
+              </div>
+            )}
           </div>
         </SettingRow>
       </StepCard>

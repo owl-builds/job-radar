@@ -13,11 +13,14 @@ import type {
 import { Sidebar, type InboxFilters } from "./components/layout/Sidebar";
 import { ToastHost, type SimpleToast, type UndoSkipState } from "./components/layout/ToastHost";
 import { InboxView } from "./components/inbox/InboxView";
+import { LinkedInPasteModal } from "./components/inbox/LinkedInPasteModal";
 import { ApplicationsView, type AppsFilterPill } from "./components/applications/ApplicationsView";
 import { MarketInsightsView } from "./components/insights/MarketInsightsView";
 import { ResumeRecommendationsModal } from "./components/insights/ResumeRecommendationsModal";
+import { ResumeFromScratchModal } from "./components/insights/ResumeFromScratchModal";
 import { SettingsView, type SettingsTabId } from "./components/settings/SettingsView";
 import { OnboardingWizard } from "./components/onboarding/OnboardingWizard";
+import { detectBrowserTzOffsetHours } from "./utils/v4";
 
 function getInitialTheme(): ThemeMode {
   const fromDom = document.documentElement.dataset.theme;
@@ -51,6 +54,8 @@ export const App: React.FC = () => {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [resumeRecModalOpen, setResumeRecModalOpen] = useState(false);
+  const [resumeScratchModalOpen, setResumeScratchModalOpen] = useState(false);
+  const [manualImportModalOpen, setManualImportModalOpen] = useState(false);
 
   const [vacData, setVacData] = useState<VacanciesResponse | null>(null);
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -75,6 +80,7 @@ export const App: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const lastSkippedRef = useRef<VacancyItem | null>(null);
+  const preRunInboxCountRef = useRef<number | null>(null);
 
   const notify = useCallback((message: string, tone: "info" | "success" | "error" = "info") => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -96,18 +102,24 @@ export const App: React.FC = () => {
 
   const loadAppState = useCallback(async (profileId?: string) => {
     const data = await api.getState(profileId);
-    setAppState(data);
-    setForm(data.state);
+    const detectedTz = detectBrowserTzOffsetHours();
+    const hydratedState: GuiFormState = {
+      ...data.state,
+      tz_offset_hours:
+        typeof data.state.tz_offset_hours === "number" ? data.state.tz_offset_hours : detectedTz,
+    };
+    setAppState({ ...data, state: hydratedState });
+    setForm(hydratedState);
     setFilters((prev) => ({
       ...prev,
-      minScore: prev.includeBorderline ? prev.minScore : data.state.min_score || 65,
+      minScore: prev.includeBorderline ? prev.minScore : hydratedState.min_score || 65,
     }));
 
     const hasKey = Boolean(
-      data.state.api_key?.trim() ||
-        data.state.llm_providers?.some((p) => p.enabled && (p.api_key?.trim() || p.provider === "ollama")),
+      hydratedState.api_key?.trim() ||
+        hydratedState.llm_providers?.some((p) => p.enabled && (p.api_key?.trim() || p.provider === "ollama")),
     );
-    const hasBio = Boolean(data.state.bio?.trim());
+    const hasBio = Boolean(hydratedState.bio?.trim());
     if (!hasKey || !hasBio) {
       setShowOnboarding((prev) => prev || true);
     }
@@ -115,7 +127,7 @@ export const App: React.FC = () => {
   }, []);
 
   const loadInbox = useCallback(
-    async (overrideFilters?: InboxFilters, profileIdOverride?: string) => {
+    async (overrideFilters?: InboxFilters, profileIdOverride?: string): Promise<VacanciesResponse | null> => {
       const f = overrideFilters || filters;
       const pid = profileIdOverride ?? form?.profile_id;
       setInboxLoading(true);
@@ -135,8 +147,10 @@ export const App: React.FC = () => {
           if (cur && res.items.some((it) => it.id === cur)) return cur;
           return res.items[0]?.id ?? null;
         });
+        return res;
       } catch (err) {
         notify(err instanceof Error ? err.message : "Не удалось загрузить входящие", "error");
+        return null;
       } finally {
         setInboxLoading(false);
       }
@@ -186,7 +200,7 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [filters.q, filters.minScore, filters.source, filters.includeBorderline, filters.sort]);
 
-  // Поллинг активного сбора
+  // Поллинг активного сбора с итоговым тостом по количеству новых вакансий
   useEffect(() => {
     if (!isPipelineRunning) return;
     const id = window.setInterval(async () => {
@@ -198,9 +212,17 @@ export const App: React.FC = () => {
         if (!res.running) {
           setIsPipelineRunning(false);
           setPipelineLogLine("");
-          notify("Проверка новых вакансий завершена", "success");
-          void loadInbox();
-          void loadAppState(form?.profile_id);
+          const prevCount = preRunInboxCountRef.current;
+          preRunInboxCountRef.current = null;
+          const fresh = await loadInbox();
+          await loadAppState(form?.profile_id);
+          const nextCount = fresh?.new_matching_count ?? fresh?.items.length ?? 0;
+          const delta = prevCount !== null ? Math.max(0, nextCount - prevCount) : 0;
+          if (delta > 0) {
+            notify(`Поиск завершён: найдено +${delta}`, "success");
+          } else {
+            notify("Поиск завершён: новых вакансий пока нет", "info");
+          }
         }
       } catch {
         // ignore
@@ -362,21 +384,40 @@ export const App: React.FC = () => {
 
   const handleBlacklistCompany = useCallback(
     async (vac: VacancyItem) => {
+      const companyName = (vac.company || "").trim();
+      if (!companyName) {
+        notify("У этой вакансии не указано название компании", "info");
+        return;
+      }
       try {
-        const res = await api.blacklistCompany({
+        const res = await api.updateCompanyBlacklistV4({
+          action: "add",
+          company: companyName,
+          profile_id: vac.profile_id,
           id: vac.id,
           url: vac.url,
-          company: vac.company,
-          profile_id: vac.profile_id,
         });
         setForm((prev) => (prev ? { ...prev, company_blacklist: res.company_blacklist } : prev));
-        notify(`Компания «${res.company}» добавлена в чёрный список`, "success");
+        notify(`Компания «${companyName}» скрыта навсегда`, "success");
         await loadInbox();
       } catch (err) {
         notify(err instanceof Error ? err.message : "Не удалось добавить компанию в ЧС", "error");
       }
     },
     [loadInbox, notify],
+  );
+
+  const handleDeleteLearningRule = useCallback(
+    async (ruleId: number) => {
+      try {
+        const res = await api.deleteLearningRule(ruleId, form?.profile_id);
+        setAppState((prev) => (prev ? { ...prev, learning_rules: res.rules || [] } : prev));
+        notify("Правило удалено из памяти ИИ", "info");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Не удалось удалить правило", "error");
+      }
+    },
+    [form?.profile_id, notify],
   );
 
   const handleSaveForm = useCallback(
@@ -507,24 +548,43 @@ export const App: React.FC = () => {
   const handleRunPipeline = useCallback(async () => {
     if (isPipelineRunning) return;
     try {
+      preRunInboxCountRef.current = vacData?.new_matching_count ?? vacData?.items.length ?? 0;
       const res = await api.runPipeline({ profile_id: form?.profile_id });
       setIsPipelineRunning(true);
       setPipelineLogLine("Запускаем проверку подключённых площадок...");
-      notify(res.message || "Проверка вакансий запущена", "info");
+      notify(res.message || "Поиск вакансий запущен", "info");
     } catch (err) {
+      preRunInboxCountRef.current = null;
       notify(err instanceof Error ? err.message : "Не удалось запустить сбор", "error");
     }
-  }, [isPipelineRunning, form?.profile_id, notify]);
+  }, [isPipelineRunning, form?.profile_id, vacData?.new_matching_count, vacData?.items.length, notify]);
 
   const fireInboxAction = useCallback((type: "apply" | "copy_ai" | "rewrite" | "deep_check") => {
     setTriggerAction({ type, seq: Date.now() });
   }, []);
 
-  // Тихие фоновые горячие клавиши (без отображения в UI)
+  // Нативный десктоп UX: глушим браузерное контекстное меню вне полей ввода и выделенного текста
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      if (isEditableElement(e.target)) return;
+      const selection = window.getSelection()?.toString().trim();
+      if (selection) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
+  // Тихие фоновые горячие клавиши + блокировка браузерных Ctrl+S / Ctrl+P
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const lower = e.key.toLowerCase();
+
+      if (mod && (lower === "s" || lower === "p")) {
+        e.preventDefault();
+        return;
+      }
 
       if (mod && lower === "z" && !isEditableElement(e.target)) {
         if (undoSkip || lastSkippedRef.current) {
@@ -621,7 +681,40 @@ export const App: React.FC = () => {
           profileName={form.profile_name}
           existingQueries={form.queries || []}
           onAddQueryToProfile={handleAddQueryToProfile}
+          onProfileUpdated={async () => {
+            await loadAppState(form.profile_id);
+            await loadInbox();
+          }}
           onClose={() => setResumeRecModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {resumeScratchModalOpen && (
+        <ResumeFromScratchModal
+          profileId={form.profile_id}
+          initialRole={form.profile_name}
+          genderMode={form.gender_mode || "auto"}
+          targetLanguage={form.target_language || form.language || "ru"}
+          onProfileApplied={async () => {
+            await loadAppState(form.profile_id);
+            await loadInbox();
+          }}
+          onClose={() => setResumeScratchModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {manualImportModalOpen && (
+        <LinkedInPasteModal
+          profileId={form.profile_id}
+          onImported={async (vacancyId) => {
+            const fresh = await loadInbox();
+            if (vacancyId && fresh?.items.some((v) => v.id === vacancyId)) {
+              setSelectedVacId(vacancyId);
+            }
+          }}
+          onClose={() => setManualImportModalOpen(false)}
           onNotify={notify}
         />
       )}
@@ -687,6 +780,7 @@ export const App: React.FC = () => {
           onRefreshInbox={() => void loadInbox()}
           onRunPipeline={() => void handleRunPipeline()}
           isPipelineRunning={isPipelineRunning}
+          pipelineLogLine={pipelineLogLine}
           schedulerInfo={vacData?.scheduler_info}
           onOpenAutopilot={() => {
             setSettingsInitialTab("autopilot");
@@ -720,6 +814,9 @@ export const App: React.FC = () => {
             onConfirmApplied={handleConfirmApplied}
             onSkipVacancy={handleSkipVacancy}
             onBlacklistCompany={handleBlacklistCompany}
+            learningRules={appState.learning_rules}
+            onDeleteLearningRule={handleDeleteLearningRule}
+            onOpenManualImport={() => setManualImportModalOpen(true)}
             onRulesChanged={(rules: LearningRule[]) => {
               setAppState((prev) => (prev ? { ...prev, learning_rules: rules } : prev));
             }}
@@ -775,6 +872,7 @@ export const App: React.FC = () => {
               setShowOnboarding(true);
             }}
             onOpenResumeRecommendations={() => setResumeRecModalOpen(true)}
+            onOpenResumeFromScratch={() => setResumeScratchModalOpen(true)}
             onRulesChanged={(rules) =>
               setAppState((prev) => (prev ? { ...prev, learning_rules: rules } : prev))
             }
@@ -805,7 +903,40 @@ export const App: React.FC = () => {
           profileName={form.profile_name}
           existingQueries={form.queries || []}
           onAddQueryToProfile={handleAddQueryToProfile}
+          onProfileUpdated={async () => {
+            await loadAppState(form.profile_id);
+            await loadInbox();
+          }}
           onClose={() => setResumeRecModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {resumeScratchModalOpen && (
+        <ResumeFromScratchModal
+          profileId={form.profile_id}
+          initialRole={form.profile_name}
+          genderMode={form.gender_mode || "auto"}
+          targetLanguage={form.target_language || form.language || "ru"}
+          onProfileApplied={async () => {
+            await loadAppState(form.profile_id);
+            await loadInbox();
+          }}
+          onClose={() => setResumeScratchModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {manualImportModalOpen && (
+        <LinkedInPasteModal
+          profileId={form.profile_id}
+          onImported={async (vacancyId) => {
+            const fresh = await loadInbox();
+            if (vacancyId && fresh?.items.some((v) => v.id === vacancyId)) {
+              setSelectedVacId(vacancyId);
+            }
+          }}
+          onClose={() => setManualImportModalOpen(false)}
           onNotify={notify}
         />
       )}

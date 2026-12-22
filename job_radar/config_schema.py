@@ -65,6 +65,10 @@ def resolve_base_dir() -> Path:
 
 
 LLMProviderKind = Literal["gemini", "mistral", "groq", "openrouter", "openai", "deepseek", "ollama", "custom"]
+GenderMode = Literal["auto", "female", "male", "neutral"]
+TargetMarket = Literal["ru", "cis", "global_en"]
+TargetLanguage = Literal["ru", "en"]
+ProfessionDomain = Literal["general", "it", "business_ved", "creative"]
 
 DEFAULT_GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
 
@@ -554,6 +558,9 @@ class SourcesConfig(BaseModel):
             "rabota": True,
             "remotive": False,
             "remoteok": False,
+            "arbeitnow": False,
+            "jobicy": False,
+            "weworkremotely": False,
         }
     )
     telegram_channels: list[str] = Field(default_factory=list)
@@ -567,11 +574,17 @@ class SourcesConfig(BaseModel):
     def drop_removed_sources(cls, v: Any) -> Any:
         if not isinstance(v, dict):
             return v
-        return {
-            str(k).strip(): bool(val)
-            for k, val in v.items()
-            if str(k).strip().lower() not in _REMOVED_SOURCES
-        }
+        out: dict[str, bool] = {}
+        for k, val in v.items():
+            key = str(k).strip()
+            low = key.lower()
+            if low in _REMOVED_SOURCES:
+                continue
+            if low == "telegram_channels":
+                out.setdefault("telegram", bool(val))
+                continue
+            out[key] = bool(val)
+        return out
 
     @field_validator("telegram_channels", mode="before")
     @classmethod
@@ -718,11 +731,32 @@ def normalize_languages_map(raw: Any) -> dict[str, str]:
     return out
 
 
+def _dedup_str_items(values: list[Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        item = str(raw or "").strip()
+        if not item:
+            continue
+        low = item.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(item)
+    return out
+
+
 class ProfileConfig(BaseModel):
     id: str = "default"
     name: str = "Default Profile"
     enabled: bool = True
     language: Literal["ru", "en"] = "ru"
+    gender_mode: GenderMode = "auto"
+    target_market: TargetMarket = "ru"
+    target_language: TargetLanguage = "ru"
+    profession_domain: ProfessionDomain = "general"
+    notify_desktop: bool = True
+    notify_telegram: bool = False
+    notify_sound: bool = False
     bio: str = ""
     email: str = ""
     portfolio_url: str = ""
@@ -743,7 +777,7 @@ class ProfileConfig(BaseModel):
     deal_breakers: list[str] = Field(default_factory=list)
     custom_instructions: str = ""
     letter_style: str = (
-        "Живой, предметный и честный стиль без канцелярита, с разбивкой на абзацы (800–1600 символов) "
+        "Живой, предметный и честный стиль без канцелярита, с разбивкой на абзацы (800-1600 символов) "
         "и точечным подбором релевантных проектов."
     )
     letter_constraints: list[str] = Field(default_factory=list)
@@ -759,21 +793,81 @@ class ProfileConfig(BaseModel):
             raw = dict(data)
             if not raw.get("non_target_roles") and raw.get("role_penalties"):
                 raw["non_target_roles"] = raw.get("role_penalties")
-            if raw.get("exclude_companies"):
-                search_obj = dict(raw.get("search") or {}) if isinstance(raw.get("search"), dict) else {}
-                ex = raw.get("exclude_companies")
-                ex_list = [str(x).strip() for x in (ex if isinstance(ex, list) else str(ex).replace("\n", ",").split(",")) if str(x).strip()]
-                cur_bl = search_obj.get("company_blacklist") or []
-                cur_list = [str(x).strip() for x in (cur_bl if isinstance(cur_bl, list) else []) if str(x).strip()]
-                seen = {x.lower() for x in cur_list}
-                for item in ex_list:
-                    if item.lower() not in seen:
-                        seen.add(item.lower())
-                        cur_list.append(item)
-                search_obj["company_blacklist"] = cur_list
-                raw["search"] = search_obj
+
+            # Мягкая нормализация новых enum-полей v4.2 со безопасными дефолтами для старых YAML
+            gm = str(raw.get("gender_mode") or "auto").strip().lower()
+            raw["gender_mode"] = gm if gm in ("auto", "female", "male", "neutral") else "auto"
+
+            tm = str(raw.get("target_market") or "ru").strip().lower()
+            raw["target_market"] = tm if tm in ("ru", "cis", "global_en") else "ru"
+
+            pd = str(raw.get("profession_domain") or "general").strip().lower()
+            raw["profession_domain"] = pd if pd in ("general", "it", "business_ved", "creative") else "general"
+
+            has_tlang = "target_language" in raw and raw.get("target_language") is not None
+            has_lang = "language" in raw and raw.get("language") is not None
+            if has_tlang:
+                tl = str(raw.get("target_language") or "").strip().lower()
+                norm_tl = tl if tl in ("ru", "en") else "ru"
+                raw["target_language"] = norm_tl
+                raw["language"] = norm_tl
+            elif has_lang:
+                lg = str(raw.get("language") or "").strip().lower()
+                norm_lg = lg if lg in ("ru", "en") else "ru"
+                raw["language"] = norm_lg
+                raw["target_language"] = norm_lg
+
+            # Прозрачная синхронизация company_blacklist / exclude_companies / search.company_blacklist
+            raw_search_in = raw.get("search")
+            search_is_dict = isinstance(raw_search_in, dict)
+            search_obj = dict(raw_search_in) if search_is_dict else {}
+
+            def _as_list(val: Any) -> list[str]:
+                if not val:
+                    return []
+                if isinstance(val, list):
+                    return [str(x).strip() for x in val if str(x).strip()]
+                return [x.strip() for x in str(val).replace("\n", ",").split(",") if x.strip()]
+
+            top_bl = _as_list(raw.pop("company_blacklist", None))
+            ex_bl = _as_list(raw.get("exclude_companies"))
+            if search_is_dict:
+                srch_bl = _as_list(search_obj.get("company_blacklist")) + _as_list(search_obj.get("exclude_companies"))
+            elif isinstance(raw_search_in, FilterConfig):
+                srch_bl = list(raw_search_in.company_blacklist or [])
+            else:
+                srch_bl = []
+
+            merged_bl = _dedup_str_items([*srch_bl, *top_bl, *ex_bl])
+            if merged_bl or top_bl or ex_bl:
+                if isinstance(raw_search_in, FilterConfig):
+                    raw_search_in.company_blacklist = list(merged_bl)
+                else:
+                    search_obj["company_blacklist"] = list(merged_bl)
+                    raw["search"] = search_obj
             return raw
         return data
+
+    @property
+    def company_blacklist(self) -> list[str]:
+        return self.search.company_blacklist
+
+    @model_validator(mode="after")
+    def sync_v42_profile_mirrors(self) -> ProfileConfig:
+        if self.target_language in ("ru", "en") and self.language != self.target_language:
+            object.__setattr__(self, "language", self.target_language)
+        return self
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "company_blacklist":
+            cleaned = _dedup_str_items(value if isinstance(value, list) else [])
+            self.search.company_blacklist = list(cleaned)
+            return
+        super().__setattr__(name, value)
+        if name == "target_language" and value in ("ru", "en"):
+            object.__setattr__(self, "language", value)
+        elif name == "language" and value in ("ru", "en"):
+            object.__setattr__(self, "target_language", value)
 
     @field_validator("languages", mode="before")
     @classmethod
@@ -892,12 +986,35 @@ class AppConfig(BaseModel):
     version: int = 2
     tz_offset_hours: int = Field(default=3, ge=-12, le=14)
     active_profile_id: str = ""
+    gender_mode: GenderMode = "auto"
+    target_market: TargetMarket = "ru"
+    target_language: TargetLanguage = "ru"
+    profession_domain: ProfessionDomain = "general"
+    notify_desktop: bool = True
+    notify_telegram: bool = False
+    notify_sound: bool = False
     llm: LLMConfig = Field(default_factory=LLMConfig)
     http: HttpConfig = Field(default_factory=HttpConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
     currency_rates: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_CURRENCY_RATES))
     profile_files: list[str] = Field(default_factory=list)
     profiles: list[ProfileConfig] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_app_v42_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw = dict(data)
+        gm = str(raw.get("gender_mode") or "auto").strip().lower()
+        raw["gender_mode"] = gm if gm in ("auto", "female", "male", "neutral") else "auto"
+        tm = str(raw.get("target_market") or "ru").strip().lower()
+        raw["target_market"] = tm if tm in ("ru", "cis", "global_en") else "ru"
+        tl = str(raw.get("target_language") or "ru").strip().lower()
+        raw["target_language"] = tl if tl in ("ru", "en") else "ru"
+        pd = str(raw.get("profession_domain") or "general").strip().lower()
+        raw["profession_domain"] = pd if pd in ("general", "it", "business_ved", "creative") else "general"
+        return raw
 
     @model_validator(mode="after")
     def ensure_currency_defaults(self) -> AppConfig:

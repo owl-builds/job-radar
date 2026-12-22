@@ -28,6 +28,7 @@ from job_radar.normalization import (
     has_stop_word,
     is_blacklisted_company,
     is_fuzzy_duplicate,
+    is_kazakhstan_or_kzt_vacancy,
     is_real_company,
     is_too_old,
     is_wrong_city_office,
@@ -36,6 +37,7 @@ from job_radar.normalization import (
     normalize_company,
     normalize_title,
     parse_salary_range,
+    should_restrict_ru_market,
 )
 from job_radar.sources.base import BaseSource, SourceContext, SourceFetchResult, Vacancy
 from job_radar.sources.registry import ensure_builtin_sources_loaded, get_source
@@ -277,6 +279,23 @@ def _round_robin_by_source(vacancies: list[Vacancy]) -> list[Vacancy]:
     return balanced
 
 
+_STATIC_SKIP_LABELS: dict[str, str] = {
+    "country_currency": "Другая страна или валюта",
+    "stop_title": "Стоп-слова или чёрный список",
+    "stop_desc": "Стоп-слова или чёрный список",
+    "blacklist": "Стоп-слова или чёрный список",
+    "geo": "Офис / не подходит формат",
+    "salary": "Тестовое задание или фильтр (зарплата ниже порога)",
+    "age": "Тестовое задание или фильтр (устаревшая вакансия)",
+    "dup": "Дубликат",
+    "fuzzy": "Дубликат",
+}
+
+
+def _format_static_skip_reason(reason: str) -> str:
+    return _STATIC_SKIP_LABELS.get(reason, "Тестовое задание или фильтр")
+
+
 def _passes_static_filters(
     vac: Vacancy,
     profile: ProfileConfig,
@@ -287,13 +306,21 @@ def _passes_static_filters(
 ) -> str | None:
     """Проверяет статические фильтры. Возвращает причину отсева или None, если вакансия проходит."""
     search = profile.search
+    if should_restrict_ru_market(profile) and is_kazakhstan_or_kzt_vacancy(
+        salary=vac.salary,
+        salary_currency=vac.salary_currency,
+        location=vac.location,
+        url=vac.url,
+        title=vac.title,
+    ):
+        return "country_currency"
     if is_too_old(vac.published_at, search.max_age_days):
         return "age"
     if has_stop_word(vac.title, search.stop_words_title):
         return "stop_title"
     if has_stop_word(vac.description, search.stop_words_description):
         return "stop_desc"
-    effective_blacklist = [*search.company_blacklist, *extra_blacklist]
+    effective_blacklist = [*search.company_blacklist, *(profile.company_blacklist or []), *extra_blacklist]
     if is_blacklisted_company(vac.company, effective_blacklist, title=vac.title):
         return "blacklist"
     if search.min_salary:
@@ -516,6 +543,7 @@ def run_pipeline(
                     "stop_desc": 0,
                     "blacklist": 0,
                     "salary": 0,
+                    "country_currency": 0,
                 }
 
                 for vac in raw_vacancies:
@@ -525,6 +553,8 @@ def run_pipeline(
 
                     if key in batch_keys or (real_comp and fp in batch_fps):
                         skip_stats["dup"] += 1
+                        if not dry_run and key not in batch_keys:
+                            db.save_skipped(profile.id, vac.to_dict(), "Дубликат")
                         continue
 
                     reason = _passes_static_filters(
@@ -534,11 +564,17 @@ def run_pipeline(
                         extra_blacklist=db_blocked_companies,
                     )
                     if reason:
-                        skip_stats[reason] += 1
+                        skip_stats[reason] = skip_stats.get(reason, 0) + 1
+                        if not dry_run:
+                            db.save_skipped(profile.id, vac.to_dict(), _format_static_skip_reason(reason))
                         continue
 
                     if db.is_seen(profile.id, vac.source, vac.external_id, vac.title, vac.company):
                         skip_stats["dup"] += 1
+                        if not dry_run and db.is_fingerprint_seen_elsewhere(
+                            profile.id, vac.source, vac.external_id, vac.title, vac.company
+                        ):
+                            db.save_skipped(profile.id, vac.to_dict(), "Дубликат")
                         continue
 
                     if real_comp and is_fuzzy_duplicate(
@@ -548,6 +584,8 @@ def run_pipeline(
                         threshold=profile.search.fuzzy_dedup_threshold,
                     ):
                         skip_stats["fuzzy"] += 1
+                        if not dry_run:
+                            db.save_skipped(profile.id, vac.to_dict(), "Дубликат")
                         continue
 
                     batch_keys.add(key)
@@ -619,13 +657,13 @@ def run_pipeline(
                     if reason is not None:
                         skipped_post += 1
                         if not dry_run:
-                            db.save_skipped(profile.id, vac.to_dict(), f"Отсеяно до AI ({reason})")
+                            db.save_skipped(profile.id, vac.to_dict(), _format_static_skip_reason(reason))
                         continue
                     if db.is_fingerprint_seen_elsewhere(
                         profile.id, vac.source, vac.external_id, vac.title, vac.company
                     ):
                         if not dry_run:
-                            db.save_skipped(profile.id, vac.to_dict(), "Кросс-площадочный дубль")
+                            db.save_skipped(profile.id, vac.to_dict(), "Дубликат")
                         continue
                     post_hydrated.append(vac)
                 if skipped_post:
@@ -849,13 +887,20 @@ def run_pipeline(
                                 db=db,
                             )
 
+                prof_fields_set = getattr(profile, "model_fields_set", set())
+                cfg_fields_set = getattr(cfg, "model_fields_set", set())
+                tg_enabled = (
+                    bool(profile.notify_telegram)
+                    if "notify_telegram" in prof_fields_set
+                    else (bool(cfg.notify_telegram) if "notify_telegram" in cfg_fields_set else True)
+                )
                 if quiet_now:
                     logger.info(
-                        "[%s] Тихие часы (%s) — вакансии накоплены в БД и войдут в следующий отчёт.",
+                        "[%s] Тихие часы (%s) - вакансии накоплены в БД и войдут в следующий отчёт.",
                         profile.id,
                         cfg.delivery.quiet_hours,
                     )
-                else:
+                elif tg_enabled:
                     tg_limit = max(int(cfg.delivery.max_telegram_cards or 10), 100)
                     queue_total = db.count_pending_telegram(
                         profile.id,

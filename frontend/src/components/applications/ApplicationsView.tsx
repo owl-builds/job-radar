@@ -161,7 +161,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   // Шаблон по умолчанию для выбранного отклика, пока ИИ-напоминание не сгенерировано
   const defaultFollowupTemplate = useMemo(() => {
     if (!selectedVac) return "";
-    return `Добрый день! Пишу напомнить о своём отклике на вакансию ${selectedVac.title}. Если у вас появилось время ознакомиться с резюме, буду рад получить обратную связь. Спасибо!`;
+    return `Добрый день! Пишу напомнить о своём отклике на вакансию ${selectedVac.title}. Если удалось ознакомиться с резюме, с интересом жду обратной связи. Спасибо!`;
   }, [selectedVac]);
 
   const currentFollowupText = selectedVac

@@ -25,6 +25,7 @@ from job_radar.normalization import (
     detect_empty_or_spam_vacancy,
     detect_fake_remote,
     detect_freelance_and_salary_clickbait,
+    sanitize_user_scoring_text,
 )
 from job_radar.sources.base import SourceContext, Vacancy
 from job_radar.sources.registry import ensure_builtin_sources_loaded, get_source
@@ -749,11 +750,13 @@ def build_deep_audit_dict(
         app_reqs = detect_explicit_apply_checklist(description_text)
     app_reqs = _ensure_human_note_in_checklist(app_reqs, description_text)
     has_cl = bool(parsed.has_apply_checklist) or bool(app_reqs)
-    honest_fit_clean = sanitize_honest_fit(list(parsed.honest_fit), profile)
+    honest_fit_clean = [sanitize_user_scoring_text(x) for x in sanitize_honest_fit(list(parsed.honest_fit), profile) if x]
+    red_flags_clean = [sanitize_user_scoring_text(rf) for rf in red_flags if str(rf or "").strip()]
+    emp_pos_clean = [sanitize_user_scoring_text(ep) for ep in parsed.employer_positives if str(ep or "").strip()]
     out: dict[str, Any] = {
         "verdict": verdict,
         "verdict_label": verdict_label,
-        "tldr": parsed.tldr.strip()[:220],
+        "tldr": sanitize_user_scoring_text(parsed.tldr)[:220],
         "has_apply_checklist": has_cl,
         "application_requirements": app_reqs,
         "must_have_gaps": must_clean,
@@ -761,10 +764,10 @@ def build_deep_audit_dict(
         "score_breakdown": dict(parsed.score_breakdown),
         "language_gap_penalty": int(getattr(parsed, "language_gap_penalty", 0) or 0),
         "non_target_role_penalty": int(getattr(parsed, "non_target_role_penalty", 0) or 0),
-        "employer_summary": parsed.employer_summary.strip()[:1000],
-        "employer_positives": list(parsed.employer_positives),
-        "reality_check": parsed.reality_check.strip()[:1200],
-        "red_flags": red_flags,
+        "employer_summary": sanitize_user_scoring_text(parsed.employer_summary)[:1000],
+        "employer_positives": emp_pos_clean,
+        "reality_check": sanitize_user_scoring_text(parsed.reality_check)[:1200],
+        "red_flags": red_flags_clean,
         "honest_fit": honest_fit_clean,
         "questions_for_hr": list(parsed.questions_for_hr),
         "grounded_facts_used": list(parsed.grounded_facts_used),

@@ -8,7 +8,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -1903,3 +1903,1417 @@ def generate_resume_recommendations(
             return sanitize_dashes_deep(result)
 
     return sanitize_dashes_deep(fallback)
+
+
+# ============================================================================
+# Resume Studio v2 (Отклик v4.2.0): честный аудит, анти-мусорный фильтр и сборка
+# ============================================================================
+
+AuditCategory = Literal["clarity", "impact", "keywords", "structure"]
+_VALID_AUDIT_CATEGORIES: frozenset[str] = frozenset({"clarity", "impact", "keywords", "structure"})
+
+_AUDIT_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "и",
+        "в",
+        "во",
+        "на",
+        "с",
+        "со",
+        "к",
+        "ко",
+        "по",
+        "из",
+        "от",
+        "до",
+        "за",
+        "у",
+        "о",
+        "об",
+        "обо",
+        "при",
+        "под",
+        "над",
+        "для",
+        "про",
+        "через",
+        "между",
+        "без",
+        "или",
+        "а",
+        "но",
+        "да",
+        "же",
+        "ли",
+        "бы",
+        "не",
+        "ни",
+        "то",
+        "как",
+        "что",
+        "это",
+        "так",
+        "также",
+        "того",
+        "тем",
+        "все",
+        "всё",
+        "их",
+        "его",
+        "её",
+        "ее",
+        "мой",
+        "моя",
+        "мои",
+        "моих",
+        "свой",
+        "свои",
+        "своих",
+        "наш",
+        "наши",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "of",
+        "with",
+        "by",
+        "from",
+        "as",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "that",
+        "this",
+        "it",
+        "my",
+        "our",
+    }
+)
+
+# Стеммы пустых/общеупотребительных глаголов и шаблонных слов (для отлова пустых замен синонимов)
+_GENERIC_SWAP_STEMS: frozenset[str] = frozenset(
+    {
+        "дел",
+        "сдел",
+        "выполн",
+        "осуществл",
+        "заним",
+        "работ",
+        "проработ",
+        "взаимодейств",
+        "производ",
+        "провед",
+        "провод",
+        "помог",
+        "участв",
+        "приним",
+        "участ",
+        "вел",
+        "вест",
+        "веден",
+        "сопровожд",
+        "пис",
+        "напис",
+        "созд",
+        "создав",
+        "разраб",
+        "разрабат",
+        "готов",
+        "подготов",
+        "формир",
+        "сформир",
+        "обеспеч",
+        "контрол",
+        "реализ",
+        "оказ",
+        "предоставл",
+        "организ",
+        "поддерж",
+        "вход",
+        "обязан",
+        "обязанност",
+        "задач",
+        "функц",
+        "функционал",
+        "вопрос",
+        "процесс",
+        "деятельност",
+        "проект",
+        "успешн",
+        "эффективн",
+        "качествен",
+        "различн",
+        "разн",
+        "хорош",
+        "отличн",
+        "активн",
+        "did",
+        "mad",
+        "mak",
+        "work",
+        "handl",
+        "perform",
+        "creat",
+        "built",
+        "build",
+        "assist",
+        "help",
+        "manag",
+        "maintain",
+        "support",
+        "task",
+        "duti",
+        "respons",
+        "various",
+        "good",
+        "effect",
+    }
+)
+
+# Маркеры «воды» и канцеляризмов (их удаление считается реальным улучшением clarity)
+_WATER_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bв\s+мои\s+(?:ежедневн\w*\s+)?(?:должностн\w*\s+)?обязанности\s+входил[оаи]?\b", re.IGNORECASE),
+    re.compile(r"\bосуществля\w*\s+(?:работ\w*\s+по|деятельност\w*\s+по|процесс\w*)?", re.IGNORECASE),
+    re.compile(r"\bзанима\w*\s+(?:выполнени\w*|ведени\w*|решени\w*\s+задач)?", re.IGNORECASE),
+    re.compile(r"\b(?:стрессоустойчив\w*|коммуникабельн\w*|пунктуальн\w*|быстро\s+обучаем\w*|легкообучаем\w*)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ответственн\w*\s+подход|высокая\s+ответственност\w*|нацелен\w*\s+на\s+результат)\b", re.IGNORECASE),
+    re.compile(r"\b(?:уверенн\w*\s+пользовател\w*\s+пк|знание\s+пк\s+на\s+уровне\s+пользователя)\b", re.IGNORECASE),
+    re.compile(r"\b(?:легко\s+нахожу\s+общий\s+язык|работа\s+в\s+команде\s+и\s+самостоятельно)\b", re.IGNORECASE),
+    re.compile(r"\b(?:являюсь\s+специалистом|имею\s+большое\s+желание\s+развиваться)\b", re.IGNORECASE),
+    re.compile(r"\b(?:responsible\s+for|duties\s+included|team\s+player|fast\s+learner|hardworking)\b", re.IGNORECASE),
+)
+
+_WATER_STEMS: frozenset[str] = frozenset(
+    {
+        "обязанност",
+        "должностн",
+        "осуществл",
+        "заним",
+        "стрессоустойчив",
+        "коммуникабельн",
+        "пунктуальн",
+        "обучаем",
+        "ответствен",
+        "нацелен",
+        "явля",
+        "вход",
+        "выполнен",
+    }
+)
+
+_LEGAL_COMPANY_RE = re.compile(
+    r"(?:"
+    r"(?<![A-Za-zА-Яа-яЁё])(?:ООО|ОАО|ЗАО|ПАО|АО|ТОО|ИП)\s*[«\"']?[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\- ]{1,36}[»\"']?"
+    r"|\b[A-Z][A-Za-z0-9&\-]{1,28}\s+(?:LLC|Inc\.?|Ltd\.?|GmbH|Corp\.?|AG)\b"
+    r")"
+)
+
+_EXPLICIT_COMPANY_CONTEXT_RE = re.compile(
+    r"(?:"
+    r"\b(?:в\s+компании|в\s+компанию|для\s+компании|в\s+корпорации|в\s+банке|в\s+группе)\s+"
+    r"[«\"']?([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]{1,30}(?:\s+[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]{1,24})?)[»\"']?"
+    r"|\b(?:at|for)\s+(?:company\s+)?([A-Z][A-Za-z0-9&\-]{2,24})\b"
+    r")"
+)
+
+_KNOWN_COMPANY_BRANDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("yandex", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:яндекс\w*|yandex)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("sber", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:сбербанк\w*|сбертех\w*|сбер(?:е|а|у|ом)?|sber(?:bank|tech)?)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("tbank", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:тинькофф\w*|tinkoff|т-банк\w*)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("ozon", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:ozon|озон\w*)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("wildberries", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:wildberries|вайлдберриз\w*)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("avito", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:avito|авито)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("gazprom", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:газпром\w*|gazprom)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("vtb", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:втб|vtb)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("mts", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:мтс)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("kaspi", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:kaspi|каспи\w*)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("google", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:google|гугл)(?!\s*(?:sheets|docs|drive|analytics|ads|cloud|workspace|colab|таблиц\w*|документ\w*|диск\w*))(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("amazon", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:amazon|амазон)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("microsoft", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:microsoft|майкрософт)(?!\s*(?:excel|word|office|power\s*bi|teams|outlook|windows|sql))(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("meta", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:facebook|meta\s+platforms)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("apple", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:apple)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("epam", re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:epam|luxoft|accenture|mckinsey|deloitte|pwc|kpmg)(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+)
+
+# Не-организации после английских "at/for" (инструменты, дни, общие слова)
+_NON_COMPANY_CAP_WORDS: frozenset[str] = frozenset(
+    {
+        "python",
+        "sql",
+        "postgresql",
+        "mysql",
+        "sqlite",
+        "excel",
+        "word",
+        "docker",
+        "linux",
+        "git",
+        "github",
+        "gitlab",
+        "fastapi",
+        "django",
+        "flask",
+        "react",
+        "typescript",
+        "javascript",
+        "telegram",
+        "figma",
+        "jira",
+        "notion",
+        "english",
+        "russian",
+        "chinese",
+        "german",
+        "french",
+        "spanish",
+        "monday",
+        "friday",
+        "b2b",
+        "b2c",
+        "crm",
+        "erp",
+        "api",
+        "rest",
+        "saas",
+        "bi",
+        "ai",
+        "llm",
+        "hr",
+        "it",
+        "qa",
+        "seo",
+        "smm",
+        "kpi",
+        "sla",
+    }
+)
+
+_RU_ENDINGS_ORDERED: tuple[str, ...] = (
+    "иями",
+    "овать",
+    "евать",
+    "ивать",
+    "ывать",
+    "аться",
+    "иться",
+    "еться",
+    "яться",
+    "лись",
+    "лась",
+    "лось",
+    "ями",
+    "ами",
+    "иям",
+    "иях",
+    "ием",
+    "ими",
+    "ыми",
+    "его",
+    "ого",
+    "ему",
+    "ому",
+    "ться",
+    "ется",
+    "ются",
+    "ится",
+    "атся",
+    "овал",
+    "евал",
+    "ивал",
+    "ывал",
+    "ала",
+    "али",
+    "ало",
+    "яла",
+    "яли",
+    "яло",
+    "ила",
+    "или",
+    "ило",
+    "ела",
+    "ели",
+    "ело",
+    "ать",
+    "ить",
+    "еть",
+    "ять",
+    "уть",
+    "лся",
+    "ных",
+    "ным",
+    "ной",
+    "ную",
+    "ный",
+    "ная",
+    "ное",
+    "ные",
+    "ских",
+    "ским",
+    "ской",
+    "скую",
+    "ский",
+    "ская",
+    "ское",
+    "ские",
+    "ение",
+    "ание",
+    "ения",
+    "ания",
+    "ений",
+    "аний",
+    "ов",
+    "ев",
+    "ей",
+    "ой",
+    "ий",
+    "ый",
+    "ая",
+    "яя",
+    "ое",
+    "ее",
+    "ие",
+    "ые",
+    "их",
+    "ых",
+    "им",
+    "ым",
+    "ую",
+    "юю",
+    "ия",
+    "ии",
+    "ию",
+    "ам",
+    "ям",
+    "ах",
+    "ях",
+    "ом",
+    "ем",
+    "ал",
+    "ял",
+    "ил",
+    "ел",
+    "ол",
+    "ул",
+    "ет",
+    "ит",
+    "ут",
+    "ют",
+    "ат",
+    "ят",
+    "а",
+    "я",
+    "о",
+    "е",
+    "ы",
+    "и",
+    "у",
+    "ю",
+    "ь",
+)
+
+_EN_ENDINGS_ORDERED: tuple[str, ...] = (
+    "ations",
+    "ation",
+    "ments",
+    "ment",
+    "ings",
+    "ing",
+    "ies",
+    "ied",
+    "ed",
+    "es",
+    "ly",
+    "er",
+    "s",
+)
+
+_TOKEN_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9+#]+")
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|(?:\d+[.)]))\s+")
+_NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+# Расширенный словарь универсальных (в т.ч. не-IT) навыков для аудита резюме
+_UNIVERSAL_AUDIT_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Китайский язык", re.compile(r"(?<![а-яё])(?:китайск\w*|hsk\s*[1-6]?)(?![а-яё])", re.IGNORECASE)),
+    ("Английский язык", re.compile(r"(?<![а-яёa-z])(?:английск\w*|english)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Письменный перевод", re.compile(r"(?<![а-яё])(?:письменн\w*\s+перевод\w*|перевод\w*\s+(?:документ\w*|договор\w*|текст\w*|контракт\w*))", re.IGNORECASE)),
+    ("Устный перевод", re.compile(r"(?<![а-яё])(?:устн\w*\s+перевод\w*|синхронн\w*\s+перевод\w*|последовательн\w*\s+перевод\w*)", re.IGNORECASE)),
+    ("ВЭД и закупки", re.compile(r"(?<![а-яё])(?:вэд|внешнеэкономич\w*|закупк\w*|поставщик\w*|таможенн\w*)", re.IGNORECASE)),
+    ("Логистика", re.compile(r"(?<![а-яё])(?:логистик\w*|цеп\w*\s+поставок|отгрузк\w*|инвойс\w*)", re.IGNORECASE)),
+    ("Документооборот", re.compile(r"(?<![а-яё])(?:документооборот\w*|эдо|делопроизводств\w*|договорн\w*\s+работ\w*)", re.IGNORECASE)),
+    ("Деловая переписка", re.compile(r"(?<![а-яё])(?:делов\w*\s+переписк\w*|переговоры|переписк\w*\s+с\s+(?:клиент\w*|поставщик\w*|партнер\w*))", re.IGNORECASE)),
+    ("Управление проектами", re.compile(r"(?<![а-яёa-z])(?:управлени\w*\s+проект\w*|project\s+management|agile|scrum|kanban)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Аналитика данных", re.compile(r"(?<![а-яёa-z])(?:аналитик\w*\s+данных|data\s+analyt\w*|продуктов\w*\s+аналитик\w*)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Автоматизация процессов", re.compile(r"(?<![а-яёa-z])(?:автоматизац\w*|automation)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Отчётность", re.compile(r"(?<![а-яё])(?:отчетност\w*|отчётност\w*|сводн\w*\s+таблиц\w*|регулярн\w*\s+отчет\w*)", re.IGNORECASE)),
+    ("Копирайтинг", re.compile(r"(?<![а-яёa-z])(?:копирайтинг\w*|редактур\w*|контент-план\w*|copywriting)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Маркетинг", re.compile(r"(?<![а-яёa-z])(?:маркетинг\w*|таргет\w*|контекстн\w*\s+реклам\w*|performance\s+marketing)(?![а-яёa-z])", re.IGNORECASE)),
+    ("Бухгалтерия", re.compile(r"(?<![а-яё])(?:бухгалтер\w*|первичн\w*\s+документац\w*|налогов\w*\s+учет\w*)", re.IGNORECASE)),
+    ("Юриспруденция", re.compile(r"(?<![а-яё])(?:юридическ\w*|правов\w*\s+сопровожден\w*|претензионн\w*)", re.IGNORECASE)),
+    ("Техническая поддержка", re.compile(r"(?<![а-яёa-z])(?:техподдержк\w*|техническ\w*\s+поддержк\w*|service\s*desk|help\s*desk)(?![а-яёa-z])", re.IGNORECASE)),
+)
+
+
+def _stem_token(token: str) -> str:
+    """Лёгкий детерминированный стеммер для русских и английских слов (без внешних библиотек)."""
+    low = token.lower().replace("ё", "е").strip()
+    if len(low) <= 3 or low.isdigit():
+        return low
+    if any("а" <= ch <= "я" for ch in low):
+        for suf in _RU_ENDINGS_ORDERED:
+            if low.endswith(suf) and len(low) - len(suf) >= 3:
+                return low[: -len(suf)]
+        return low
+    if any("a" <= ch <= "z" for ch in low) and len(low) >= 5:
+        for suf in _EN_ENDINGS_ORDERED:
+            if low.endswith(suf) and len(low) - len(suf) >= 3:
+                return low[: -len(suf)]
+    return low
+
+
+def _extract_content_stems(text: str) -> list[str]:
+    """Извлекает список стеммов содержательных слов (без служебных предлогов и знаков препинания)."""
+    stems: list[str] = []
+    for raw in _TOKEN_WORD_RE.findall(text or ""):
+        low = raw.lower().replace("ё", "е")
+        if low in _AUDIT_STOPWORDS:
+            continue
+        if len(low) == 1 and not low.isdigit():
+            continue
+        stems.append(_stem_token(low))
+    return stems
+
+
+def _extract_numbers_set(text: str) -> set[str]:
+    """Извлекает все числовые значения в нормализованном виде (запятая -> точка)."""
+    return {m.replace(",", ".") for m in _NUMBER_TOKEN_RE.findall(text or "")}
+
+
+def _extract_company_markers(text: str) -> set[str]:
+    """Извлекает явные упоминания компаний, юрлиц и крупных брендов для анти-галлюцинационной проверки."""
+    markers: set[str] = set()
+    if not text:
+        return markers
+    for m in _LEGAL_COMPANY_RE.finditer(text):
+        norm = re.sub(r"[\s«»\"']+", " ", m.group(0)).strip().lower().replace("ё", "е")
+        if norm:
+            markers.add(f"legal:{norm}")
+    for m in _EXPLICIT_COMPANY_CONTEXT_RE.finditer(text):
+        ent = (m.group(1) or m.group(2) or "").strip()
+        ent_low = ent.lower().replace("ё", "е")
+        if ent_low and ent_low not in _NON_COMPANY_CAP_WORDS and ent_low not in _AUDIT_STOPWORDS:
+            markers.add(f"ctx:{ent_low}")
+    for brand_key, pat in _KNOWN_COMPANY_BRANDS:
+        if pat.search(text):
+            markers.add(f"brand:{brand_key}")
+    return markers
+
+
+def _count_water_hits(text: str) -> int:
+    hits = sum(1 for pat in _WATER_PHRASE_PATTERNS if pat.search(text))
+    stems = set(_extract_content_stems(text))
+    hits += len(stems & _WATER_STEMS)
+    return hits
+
+
+def _is_meaningful_edit(
+    before: str,
+    after: str,
+    *,
+    source_corpus: str = "",
+    allowed_numbers: set[str] | None = None,
+    allowed_entities: set[str] | None = None,
+) -> bool:
+    """Жёсткий анти-мусорный фильтр правок резюме.
+
+    Отбрасывает:
+    - пустой/отсутствующий `before` или `after`, либо совпадение после нормализации;
+    - перестановки тех же слов (Jaccard / multiset совпадение стеммов > 0.85 без конкретики,
+      сокращения воды или превращения длинного абзаца в маркированный список);
+    - пустые замены синонимов без заметного изменения длины и без новой конкретики;
+    - выдуманные цифры/проценты/стаж и несуществующие названия компаний.
+    """
+    if not isinstance(before, str) or not isinstance(after, str):
+        return False
+
+    b_clean = sanitize_dashes(before).strip()
+    a_clean = sanitize_dashes(after).strip()
+    if len(b_clean) < 3 or len(a_clean) < 3:
+        return False
+
+    b_norm = re.sub(r"\W+", " ", b_clean.lower().replace("ё", "е")).strip()
+    a_norm = re.sub(r"\W+", " ", a_clean.lower().replace("ё", "е")).strip()
+    if not b_norm or not a_norm or b_norm == a_norm:
+        return False
+
+    if contains_deception_advice(a_clean):
+        return False
+
+    # 1. Анти-галлюцинация по цифрам/метрикам: в `after` не должно появляться выдуманных чисел
+    ref_blob = f"{b_clean}\n{source_corpus}" if source_corpus else b_clean
+    known_nums = set(allowed_numbers) if allowed_numbers is not None else set()
+    known_nums.update(_extract_numbers_set(ref_blob))
+    after_nums = _extract_numbers_set(a_clean)
+    if after_nums - known_nums:
+        return False
+
+    # 2. Анти-галлюцинация по компаниям и юрлицам
+    known_companies = set(allowed_entities) if allowed_entities is not None else set()
+    known_companies.update(_extract_company_markers(ref_blob))
+    after_companies = _extract_company_markers(a_clean)
+    if after_companies - known_companies:
+        return False
+
+    # 3. Токенно-лемматизированное сравнение (Jaccard + multiset overlap)
+    b_stems = _extract_content_stems(b_clean)
+    a_stems = _extract_content_stems(a_clean)
+    if not b_stems or not a_stems:
+        return False
+
+    b_set = set(b_stems)
+    a_set = set(a_stems)
+    union_len = len(b_set | a_set)
+    jaccard = (len(b_set & a_set) / union_len) if union_len else 1.0
+
+    b_cnt = Counter(b_stems)
+    a_cnt = Counter(a_stems)
+    inter_multiset = sum((b_cnt & a_cnt).values())
+    max_multiset = max(sum(b_cnt.values()), sum(a_cnt.values()), 1)
+    multiset_sim = inter_multiset / max_multiset
+
+    # Проверяем реальные полезные трансформации:
+    # (а) структурирование сплошного длинного абзаца в маркированный список
+    b_bullets = sum(1 for ln in b_clean.splitlines() if _BULLET_LINE_RE.match(ln))
+    a_bullets = sum(1 for ln in a_clean.splitlines() if _BULLET_LINE_RE.match(ln))
+    added_real_structure = b_bullets == 0 and a_bullets >= 2 and len(b_clean) >= 90
+
+    # (б) реальное сокращение «воды» и канцеляризмов
+    water_before = _count_water_hits(b_clean)
+    water_after = _count_water_hits(a_clean)
+    len_reduction = (len(b_clean) - len(a_clean)) / max(len(b_clean), 1)
+
+    # (в) добавление новых содержательных (не шаблонных) терминов
+    added_stems = a_set - b_set
+    removed_stems = b_set - a_set
+    concrete_added = {s for s in added_stems if s not in _GENERIC_SWAP_STEMS and len(s) >= 2}
+    cut_water = water_before > water_after and (len_reduction >= 0.15 or bool(concrete_added))
+
+    # Жёсткий барьер от перестановки слов (Jaccard или multiset > 0.85)
+    if jaccard > 0.85 or multiset_sim > 0.85:
+        if not (added_real_structure or cut_water or len(concrete_added) >= 2):
+            return False
+
+    # Также отсекаем косметическую перестановку с изменением 1 служебного слова (например, 80-85% и без новой конкретики)
+    if (jaccard >= 0.80 or multiset_sim >= 0.80) and not concrete_added and not added_real_structure and not cut_water:
+        return False
+
+    # 4. Отсев пустой замены синонимов при почти неизменной длине
+    len_delta_ratio = abs(len(a_clean) - len(b_clean)) / max(len(b_clean), 1)
+    if not added_real_structure and not cut_water:
+        # Все добавленные слова - общие глаголы/канцелярские синонимы без конкретики
+        if added_stems and not concrete_added and len_delta_ratio < 0.35:
+            return False
+        # Поменялось ровно <= 1 слово без добавления конкретных инструментов/результата и почти той же длины
+        if len(added_stems) <= 1 and len(removed_stems) <= 1 and len_delta_ratio < 0.22:
+            # Исключение: если заменили размытое слово конкретным каноническим навыком (например, "таблицы" -> "PostgreSQL")
+            if not (extract_canonical_skills(a_clean) - extract_canonical_skills(b_clean)):
+                return False
+
+    # 5. Если ничего не добавлено, структура не изменилась и текст сократился менее чем на 15% - правка пустая
+    if not added_stems and not added_real_structure and len_reduction < 0.15:
+        return False
+
+    return True
+
+
+def _extract_base_resume_text(profile: Any, resume_text_override: str | None = None) -> str:
+    """Извлекает полный исходный текст резюме пользователя из override или профиля."""
+    if resume_text_override is not None and str(resume_text_override).strip():
+        return sanitize_dashes(str(resume_text_override))
+
+    p = to_plain_dict(profile)
+    direct = str(p.get("resume_text") or "").strip()
+    if direct:
+        return sanitize_dashes(direct)
+
+    pf = extract_profile_facts(profile)
+    bio = (pf["bio"] or pf["resume_summary"]).strip()
+
+    # Если у пользователя уже заполнен текст резюме/bio - возвращаем его без синтетических обёрток
+    if bio:
+        return sanitize_dashes(bio)
+
+    # Иначе аккуратно собираем исходный текст из заполненных полей профиля
+    sections: list[str] = []
+    if pf["role"]:
+        sections.append(f"Желаемая должность: {pf['role']}")
+    if bio:
+        sections.append(f"О себе\n{bio}")
+
+    skills_parts = [
+        *pf["hands_on_experience"],
+        *pf["ai_assisted_stack"],
+        *pf["confirmed_skills"],
+    ]
+    if skills_parts:
+        sections.append("Ключевые навыки\n" + "\n".join(f"- {s}" for s in skills_parts[:8]))
+
+    if pf["cases"]:
+        sections.append("Опыт и проекты\n" + "\n".join(f"- {c}" for c in pf["cases"][:6]))
+
+    if pf["languages"]:
+        lang_lines = [f"- {k.upper()}: {v}" for k, v in pf["languages"].items()]
+        sections.append("Языки\n" + "\n".join(lang_lines))
+
+    return sanitize_dashes("\n\n".join(sections)) if sections else sanitize_dashes(bio)
+
+
+def _extract_audit_skills_from_text(text: str) -> set[str]:
+    """Извлекает IT- и универсальные (не-IT) навыки для честного аудита резюме."""
+    found = extract_canonical_skills(text)
+    if not text:
+        return found
+    for label, pat in _UNIVERSAL_AUDIT_SKILL_PATTERNS:
+        if pat.search(text):
+            found.add(label)
+    return found
+
+
+def _analyze_skills_against_vacancies(
+    pf: dict[str, Any],
+    base_resume_text: str,
+    vacancies: list[dict[str, Any]],
+    target_vacancy: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Сопоставляет навыки профиля с живыми вакансиями -> (highlight_skills, market_gaps)."""
+    hands_on_set, other_pos_set, hard_no_set = extract_profile_skill_sets(pf)
+    skill_matcher = _build_profile_skill_matcher(pf, hands_on_set, other_pos_set, hard_no_set)
+    excluded_low = [x.lower() for x in pf["excluded_projects"] if x]
+
+    # Дополняем индекс профиля универсальными навыками (не только IT) из резюме и полей профиля
+    pos_corpus = "\n".join([base_resume_text, *_collect_positive_profile_chunks(pf)])
+    profile_universal = _extract_audit_skills_from_text(pos_corpus) - hard_no_set
+    hard_no_universal = _extract_audit_skills_from_text(
+        "\n".join(_build_strict_hard_no_lines(pf))
+    )
+    profile_universal -= hard_no_universal
+
+    # Также учитываем собственные фразы профиля (например, нестандартные навыки)
+    custom_profile_skills: list[str] = []
+    for raw_line in (*pf["hands_on_experience"], *pf["confirmed_skills"], *pf["must_have"]):
+        for chunk in re.split(r"[,;\n]+", raw_line):
+            clean = re.sub(r"\([^)]*\)", "", chunk).strip(" -•*\t.")
+            if 2 <= len(clean) <= 38 and len(clean.split()) <= 3:
+                if clean.lower() not in {x.lower() for x in custom_profile_skills}:
+                    custom_profile_skills.append(clean)
+
+    pool = list(vacancies)
+    if target_vacancy is not None:
+        tv_id = target_vacancy.get("id")
+        if tv_id is None or not any(v.get("id") == tv_id for v in pool):
+            pool.insert(0, target_vacancy)
+
+    freq: Counter[str] = Counter()
+    target_skills: set[str] = set()
+    total_vacs = len(pool)
+
+    for vac in pool:
+        title = str(vac.get("title") or "")
+        desc = str(vac.get("description") or "")[:2500]
+        gaps = str(vac.get("ats_gaps") or "")[:300]
+        blob = f"{title} {desc} {gaps}"
+        vac_skills = _extract_audit_skills_from_text(blob)
+        blob_low = blob.lower().replace("ё", "е")
+        for csk in custom_profile_skills:
+            c_low = csk.lower().replace("ё", "е")
+            if re.search(rf"(?<![a-zа-я0-9]){re.escape(c_low)}(?![a-zа-я0-9])", blob_low):
+                vac_skills.add(csk)
+
+        for sk in vac_skills:
+            if any(ex in sk.lower() for ex in excluded_low):
+                continue
+            freq[sk] += 1
+            if target_vacancy is not None and vac is target_vacancy:
+                target_skills.add(sk)
+
+    highlight_skills: list[dict[str, Any]] = []
+    market_gaps: list[dict[str, Any]] = []
+
+    ranked = sorted(
+        freq.items(),
+        key=lambda kv: (kv[0] in target_skills, kv[1], kv[0].lower()),
+        reverse=True,
+    )
+    resume_low = base_resume_text.lower().replace("ё", "е")
+
+    for sk, cnt in ranked:
+        if sk in hard_no_set or sk in hard_no_universal:
+            in_prof = False
+        else:
+            in_prof = (
+                sk in profile_universal
+                or is_skill_in_profile(sk, skill_matcher)
+                or sk in custom_profile_skills
+            )
+
+        if in_prof:
+            if len(highlight_skills) >= 8:
+                continue
+            in_top_resume = sk.lower().replace("ё", "е") in resume_low[:350]
+            if sk in target_skills and target_vacancy is not None:
+                v_title = sanitize_dashes(str(target_vacancy.get("title") or "выбранной вакансии"))[:60]
+                why = (
+                    f"Ключевой навык для «{v_title}» (встречается в {cnt} из {total_vacs} вакансий). "
+                    + (
+                        "Уже заметен вверху резюме - подкрепи его конкретной задачей."
+                        if in_top_resume
+                        else "Подними выше в блок ключевых навыков и краткое описание опыта."
+                    )
+                )
+            else:
+                why = (
+                    f"Подтверждён в профиле и встречается в {cnt} из {total_vacs} вакансий - "
+                    + (
+                        "усиль конкретным рабочим примером в опыте."
+                        if in_top_resume
+                        else "вынеси на первый экран резюме, чтобы проходить первичный скрининг."
+                    )
+                )
+            highlight_skills.append({"skill": sk, "frequency": int(cnt), "why": sanitize_dashes(why)})
+        else:
+            if len(market_gaps) >= 8:
+                continue
+            note = (
+                f"Встречается в {cnt} из {total_vacs} вакансий, но отсутствует в резюме. "
+                "Не дописывай коммерческий опыт, если его нет - при наличии базовой практики "
+                "укажи это честно в отдельном блоке самостоятельного изучения."
+            )
+            market_gaps.append({"skill": sk, "frequency": int(cnt), "note": sanitize_dashes(note)})
+
+    # Если вакансий нет, но в профиле есть подтверждённые навыки - даём честную опору по профилю
+    if not highlight_skills and (hands_on_set or profile_universal):
+        for sk in sorted(hands_on_set | profile_universal)[:6]:
+            highlight_skills.append(
+                {
+                    "skill": sk,
+                    "frequency": 0,
+                    "why": "Подтверждённый навык профиля - стоит явно закрепить в верхнем блоке резюме.",
+                }
+            )
+
+    return highlight_skills, market_gaps
+
+
+class _AuditEditItemSchema(BaseModel):
+    section: str = "Общее"
+    before: str = ""
+    after: str = ""
+    why: str = ""
+    category: str = "clarity"
+
+
+class _ResumeAuditSchema(BaseModel):
+    edits: list[_AuditEditItemSchema] = Field(default_factory=list)
+
+    @field_validator("edits", mode="before")
+    @classmethod
+    def _coerce_edits(cls, v: Any) -> list[Any]:
+        if not v:
+            return []
+        items = [v] if isinstance(v, Mapping) else (list(v) if isinstance(v, list) else [])
+        out: list[Any] = []
+        for item in items:
+            if isinstance(item, _AuditEditItemSchema):
+                out.append(item)
+            elif isinstance(item, Mapping):
+                out.append(
+                    {
+                        "section": str(item.get("section") or "Общее").strip(),
+                        "before": str(item.get("before") or "").strip(),
+                        "after": str(item.get("after") or "").strip(),
+                        "why": str(item.get("why") or item.get("reason") or "").strip(),
+                        "category": str(item.get("category") or "clarity").strip().lower(),
+                    }
+                )
+        return out
+
+
+def _locate_substring_in_resume(base_text: str, fragment: str) -> str | None:
+    """Находит точный или пробельно-нормализованный срез `fragment` внутри `base_text`."""
+    if not base_text or not fragment:
+        return None
+    frag_clean = fragment.strip()
+    if not frag_clean:
+        return None
+    if frag_clean in base_text:
+        return frag_clean
+
+    # Пробельно-нечувствительный поиск с допуском на разные типы дефисов
+    parts = re.split(r"\s+", frag_clean)
+    if not parts:
+        return None
+    pat_parts = [re.escape(p).replace(r"\-", r"[-–—]") for p in parts]
+    flex_re = re.compile(r"\s+".join(pat_parts), re.IGNORECASE)
+    m = flex_re.search(base_text)
+    if m:
+        return base_text[m.start() : m.end()]
+    return None
+
+
+_SECTION_HEADER_CANDIDATE_RE = re.compile(
+    r"^(?:#{1,3}\s+)?("
+    r"о себе|кратко о себе|профиль|резюме|желаемая должность|целевая должность|"
+    r"ключевые навыки|навыки|стек|технологии|инструменты|"
+    r"опыт работы|опыт и достижения|опыт|проекты|достижения|кейсы|"
+    r"языки|иностранные языки|образование|курсы|сертификаты|контакты|"
+    r"summary|about|target role|skills|key skills|experience|experience and achievements|"
+    r"projects|languages|education|contacts"
+    r")\s*:?$",
+    re.IGNORECASE,
+)
+
+
+def _segment_resume_blocks(base_resume_text: str) -> list[tuple[str, str]]:
+    """Разбивает резюме на пары (section_name, block_text) для точечного детерминированного аудита."""
+    blocks: list[tuple[str, str]] = []
+    current_section = "О себе"
+    for raw_line in (base_resume_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_hdr = _SECTION_HEADER_CANDIDATE_RE.match(line)
+        if m_hdr:
+            current_section = m_hdr.group(1).strip().capitalize()
+            continue
+        if line.startswith("#"):
+            current_section = line.lstrip("#").strip(" :").capitalize() or current_section
+            continue
+        blocks.append((current_section, line))
+    return blocks
+
+
+def _strip_water_from_line(line: str) -> str:
+    """Убирает типовые канцеляризмы и пустые клише, сохраняя фактическую основу строки."""
+    res = line
+    # Убираем вводные бюрократические штампы
+    res = re.sub(
+        r"^\s*([-*•]\s*)?(?:в\s+мои\s+(?:ежедневн\w*\s+)?(?:должностн\w*\s+)?обязанности\s+входил[оаи]?\s*[:\-]?\s*)",
+        r"\1",
+        res,
+        flags=re.IGNORECASE,
+    )
+    res = re.sub(
+        r"\b(?:осуществля\w*|занима\w*)\s+(?:работ\w*\s+по|деятельност\w*\s+по|выполнени\w*|ведени\w*)\s*",
+        "",
+        res,
+        flags=re.IGNORECASE,
+    )
+    res = re.sub(
+        r"\b(?:стрессоустойчив\w*|коммуникабельн\w*|пунктуальн\w*|быстро\s+обучаем\w*|легкообучаем\w*|"
+        r"высокая\s+ответственност\w*|ответственн\w*\s+подход|уверенн\w*\s+пользовател\w*\s+пк|"
+        r"легко\s+нахожу\s+общий\s+язык|нацелен\w*\s+на\s+результат|являюсь\s+специалистом)\s*[,;.]?\s*",
+        "",
+        res,
+        flags=re.IGNORECASE,
+    )
+    res = re.sub(r"\s*[,;]{2,}\s*", ", ", res)
+    res = re.sub(r"\s{2,}", " ", res).strip(" ,;.")
+    if res and res[0].islower():
+        res = res[0].upper() + res[1:]
+    return res
+
+
+def _split_wall_of_text_to_bullets(paragraph: str) -> str:
+    """Разбивает длинный нечитаемый абзац на короткие пункты маркированного списка."""
+    clean = paragraph.strip()
+    parts = [p.strip(" .;,-") for p in re.split(r"(?<=[.!?])\s+|;\s+", clean) if p.strip(" .;,-")]
+    if len(parts) < 2:
+        parts = [p.strip(" .;,-") for p in re.split(r",\s+(?=[А-Яа-яA-Za-z]{4,})", clean) if len(p.strip()) >= 18]
+    if len(parts) < 2:
+        return clean
+    bullets: list[str] = []
+    for p in parts[:5]:
+        item = p[0].upper() + p[1:] if p and p[0].islower() else p
+        bullets.append(f"- {item}")
+    return "\n".join(bullets)
+
+
+def _build_deterministic_audit_edits(
+    base_resume_text: str,
+    pf: dict[str, Any],
+    highlight_skills: list[dict[str, Any]],
+    full_grounding_corpus: str,
+    guard_ctx: dict[str, Any],
+) -> list[dict[str, str]]:
+    """Детерминированный fallback-аудитор: формирует конкретные и полезные правки без LLM."""
+    if not base_resume_text.strip():
+        return []
+
+    blocks = _segment_resume_blocks(base_resume_text)
+    candidates: list[dict[str, str]] = []
+    used_befores: set[str] = set()
+
+    def _try_add(section: str, before: str, after: str, why: str, category: AuditCategory) -> None:
+        b_exact = _locate_substring_in_resume(base_resume_text, before) or before.strip()
+        if not b_exact or b_exact.lower() in used_befores:
+            return
+        a_clean = sanitize_dashes(after)
+        w_clean = sanitize_dashes(why)
+        if not _is_meaningful_edit(b_exact, a_clean, source_corpus=full_grounding_corpus):
+            return
+        if violates_honesty(a_clean, **guard_ctx) or violates_honesty(w_clean, **guard_ctx):
+            return
+        used_befores.add(b_exact.lower())
+        candidates.append(
+            {
+                "section": sanitize_dashes(section) or "Общее",
+                "before": b_exact,
+                "after": a_clean,
+                "why": w_clean,
+                "category": category,
+            }
+        )
+
+    # 1. Clarity: чистка канцеляризмов и пустых клише
+    for sec, line in blocks:
+        if _count_water_hits(line) >= 1 and len(line) >= 35:
+            stripped = _strip_water_from_line(line)
+            if stripped and len(stripped) >= 15:
+                _try_add(
+                    sec,
+                    line,
+                    stripped,
+                    "Убраны шаблонные клише и канцеляризмы - рекрутер сразу видит суть опыта без «воды».",
+                    "clarity",
+                )
+            elif len(line) >= 35 and pf["role"]:
+                top_sk = ", ".join(h["skill"] for h in highlight_skills[:3])
+                replacement = (
+                    f"Специализация: {pf['role']} ({top_sk})."
+                    if top_sk
+                    else f"Специализация: {pf['role']}."
+                )
+                _try_add(
+                    sec,
+                    line,
+                    replacement,
+                    "Заменена шаблонная строка с общими прилагательными на конкретный профиль и реальный стек.",
+                    "clarity",
+                )
+
+    # 2. Structure: разбивка длинных сплошных абзацев («стен текста») на сканируемые пункты
+    for sec, line in blocks:
+        if len(line) >= 165 and not _BULLET_LINE_RE.match(line):
+            bulleted = _split_wall_of_text_to_bullets(line)
+            if bulleted != line:
+                _try_add(
+                    sec,
+                    line,
+                    bulleted,
+                    "Длинный сплошной абзац разбит на короткие пункты - так резюме сканируется за 10 секунд.",
+                    "structure",
+                )
+
+    # 3. Keywords: вывод востребованных подтверждённых навыков из профиля в блок навыков/начало резюме
+    missing_from_skills_line: list[str] = []
+    resume_low = base_resume_text.lower().replace("ё", "е")
+    for h in highlight_skills:
+        sk = h["skill"]
+        if sk.lower().replace("ё", "е") not in resume_low:
+            missing_from_skills_line.append(sk)
+
+    if missing_from_skills_line:
+        skills_anchor: tuple[str, str] | None = None
+        for sec, line in blocks:
+            if any(k in sec.lower() for k in ("навык", "стек", "skill", "технолог")) or line.lower().startswith(
+                ("навыки:", "ключевые навыки:", "стек:", "skills:")
+            ):
+                skills_anchor = (sec, line)
+                break
+        if skills_anchor is None and blocks:
+            skills_anchor = blocks[0]
+        if skills_anchor is not None:
+            sec, line = skills_anchor
+            add_str = ", ".join(missing_from_skills_line[:4])
+            if line.endswith("."):
+                after_kw = f"{line[:-1]}, {add_str}."
+            else:
+                after_kw = f"{line}, {add_str}" if len(line) < 120 else f"{line}\nКлючевые навыки: {add_str}"
+            _try_add(
+                sec,
+                line,
+                after_kw,
+                "Подняты подтверждённые навыки из профиля, которые регулярно встречаются в целевых вакансиях.",
+                "keywords",
+            )
+
+    # 4. Impact: усиление пассивных/размытых формулировок обязанностей конкретными инструментами или результатом
+    passive_re = re.compile(
+        r"^(?:[-*•]\s*)?(?:занимал\w*|работал\w*\s+с|помогал\w*|участвовал\w*\s+в|делал\w*|выполнял\w*|отвечал\w*\s+за)\b",
+        re.IGNORECASE,
+    )
+    confirmed_tools = [h["skill"] for h in highlight_skills[:3]]
+    for sec, line in blocks:
+        if len(candidates) >= 7:
+            break
+        if passive_re.search(line) and len(line) <= 130:
+            body_part = re.sub(r"^\s*[-*•]\s*", "", line).strip(" .")
+            prefix = "- " if _BULLET_LINE_RE.match(line) else ""
+            # Подбираем подтверждённые инструменты, которых ещё нет в этой строке
+            extra_tools = [t for t in confirmed_tools if t.lower() not in body_part.lower()][:2]
+            if extra_tools:
+                tools_str = ", ".join(extra_tools)
+                improved = (
+                    f"{prefix}{body_part} с применением {tools_str} "
+                    "(итог: [уточнить: конкретный рабочий результат или объём])"
+                )
+            else:
+                improved = (
+                    f"{prefix}{body_part}: "
+                    "указать личный вклад и измеримый итог [уточнить: что именно ускорили или улучшили]"
+                )
+            _try_add(
+                sec,
+                line,
+                improved,
+                "Общая формулировка процесса переведена в формат «действие - инструмент - результат» без выдумки цифр.",
+                "impact",
+            )
+
+    # 5. Impact: если в профиле есть реальный кейс, которого ещё нет в тексте резюме - предлагаем добавить
+    if pf["cases"] and blocks and len(candidates) < 6:
+        for case_text in pf["cases"][:2]:
+            c_clean = sanitize_dashes(case_text).strip(" -•")
+            if len(c_clean) < 25:
+                continue
+            if c_clean[:35].lower() in base_resume_text.lower():
+                continue
+            exp_anchor = next(
+                ((s, ln) for s, ln in blocks if any(k in s.lower() for k in ("опыт", "проект", "experience", "о себе"))),
+                blocks[-1],
+            )
+            sec, line = exp_anchor
+            _try_add(
+                sec,
+                line,
+                f"{line}\n- Практический кейс: {c_clean}",
+                "В резюме добавлен реальный подтверждённый кейс из профиля - предметные примеры сильнее общих фраз.",
+                "impact",
+            )
+            break
+
+    # Присваиваем стабильные id
+    out: list[dict[str, str]] = []
+    for idx, item in enumerate(candidates[:8], start=1):
+        out.append({"id": f"edit_{idx}", **item})
+    return out
+
+
+def audit_resume(
+    profile: dict[str, Any] | Any,
+    vacancies: list[dict[str, Any]] | Iterable[Any] | None = None,
+    vacancy_id: int | str | None = None,
+    *,
+    router: Any = None,
+    llm_router: Any = None,
+    resume_text: str | None = None,
+) -> dict[str, Any]:
+    """Проводит честный, предметный аудит резюме с LLM + строгим анти-мусорным фильтром и fallback.
+
+    Возвращает:
+    - `edits`: до 8 конкретных правок `{id, section, before, after, why, category}`;
+    - `highlight_skills`: реальные навыки профиля, востребованные в живых вакансиях;
+    - `market_gaps`: частые требования рынка вне резюме (справочно, без навязывания выдумок);
+    - `base_resume_text`: исходный полный текст резюме пользователя.
+    """
+    pf = extract_profile_facts(profile)
+    base_resume_text = _extract_base_resume_text(profile, resume_text_override=resume_text)
+    active_router = router if router is not None else llm_router
+
+    vac_list: list[dict[str, Any]] = []
+    if isinstance(vacancies, Iterable) and not isinstance(vacancies, (str, bytes, Mapping)):
+        for raw_v in vacancies:
+            vd = raw_v if type(raw_v) is dict else to_plain_dict(raw_v)
+            if vd:
+                vac_list.append(vd)
+
+    target_vacancy: dict[str, Any] | None = None
+    if vacancy_id is not None and str(vacancy_id).strip():
+        vid_str = str(vacancy_id).strip()
+        for v in vac_list:
+            if v.get("id") is not None and str(v.get("id")).strip() == vid_str:
+                target_vacancy = v
+                break
+
+    highlight_skills, market_gaps = _analyze_skills_against_vacancies(
+        pf,
+        base_resume_text,
+        vac_list,
+        target_vacancy=target_vacancy,
+    )
+
+    guard_ctx = build_honesty_guard_context(pf)
+    full_grounding_corpus = "\n".join(
+        [
+            base_resume_text,
+            pf["bio"],
+            pf["resume_summary"],
+            pf["role"],
+            pf["name"],
+            *pf["hands_on_experience"],
+            *pf["ai_assisted_stack"],
+            *pf["confirmed_skills"],
+            *pf["confirmed_domains"],
+            *pf["experience_breakdown"],
+            *pf["cases"],
+            *(f"{k}: {v}" for k, v in pf["languages"].items()),
+        ]
+    )
+
+    edits: list[dict[str, str]] = []
+    used_llm = False
+
+    if active_router is not None and base_resume_text.strip():
+        hi_lines = ", ".join(f"{h['skill']} ({h['frequency']})" for h in highlight_skills[:8]) or "нет данных"
+        gap_lines = ", ".join(f"{g['skill']} ({g['frequency']})" for g in market_gaps[:6]) or "нет данных"
+        target_vac_block = ""
+        if target_vacancy is not None:
+            target_vac_block = (
+                f"\nЦЕЛЕВАЯ ВАКАНСИЯ:\n"
+                f"Название: {target_vacancy.get('title') or ''}\n"
+                f"Компания: {target_vacancy.get('company') or ''}\n"
+                f"Описание: {str(target_vacancy.get('description') or '')[:1400]}\n"
+            )
+
+        system_prompt = (
+            "Ты строгий редактор резюме (Resume Studio). Проведи честный, предметный аудит резюме кандидата.\n"
+            "ПРЕДЛАГАЙ ТОЛЬКО КОНКРЕТНЫЕ, ДЕЙСТВИТЕЛЬНО ПОЛЕЗНЫЕ ПРАВКИ (от 3 до 8 штук).\n"
+            "СТРОГИЕ ПРАВИЛА:\n"
+            "1. Поле `before` ДОЛЖНО быть точной цитатой (строкой или абзацем) из исходного текста резюме.\n"
+            "2. Поле `after` должно реально усиливать фрагмент одним из способов:\n"
+            "   - clarity: убрать канцеляризмы, клише и воду, сделать мысль короче и яснее;\n"
+            "   - impact: перевести пассивное описание процесса в формат «действие - инструмент - результат» "
+            "СТРОГО на фактах профиля (если нужен показатель, пиши [уточнить: реальный показатель], но НЕ выдумывай цифры);\n"
+            "   - keywords: встроить реальные подтверждённые навыки кандидата из блока highlight_skills;\n"
+            "   - structure: разбить длинный сплошной абзац на короткие пункты `- `.\n"
+            "3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО:\n"
+            "   - просто менять слова местами без новой пользы;\n"
+            "   - делать пустую замену синонима («делал отчеты» -> «выполнял отчеты»);\n"
+            "   - выдумывать цифры, проценты, годы опыта, названия компаний или навыки из market_gaps / hard_no_claims;\n"
+            "   - использовать длинные и средние тире (только обычный дефис `-`, запятые или двоеточие).\n"
+            "4. `category` строго одно из: clarity | impact | keywords | structure.\n\n"
+            "ВЕРНИ СТРОГО JSON:\n"
+            "{\n"
+            '  "edits": [\n'
+            '    {"section": "Опыт работы", "before": "точная цитата", "after": "усиленный вариант", '
+            '"why": "коротко зачем", "category": "impact"}\n'
+            "  ]\n"
+            "}"
+        )
+        user_prompt = (
+            f"ТЕКСТ РЕЗЮМЕ КАНДИДАТА:\n{base_resume_text[:4500]}\n\n"
+            f"ПОДТВЕРЖДЁННЫЕ ФАКТЫ ПРОФИЛЯ:\n"
+            f"Роль: {pf['role'] or 'не указана'}\n"
+            f"Опыт руками: {'; '.join(pf['hands_on_experience'][:6]) or 'нет'}\n"
+            f"Стек с ИИ: {'; '.join(pf['ai_assisted_stack'][:6]) or 'нет'}\n"
+            f"Запрещено заявлять (hard_no): {'; '.join(pf['hard_no_claims'][:6]) or 'нет'}\n"
+            f"Реальные кейсы: {'; '.join(pf['cases'][:4]) or 'нет'}\n"
+            f"Подтверждённые навыки с высоким спросом (можно поднимать выше): {hi_lines}\n"
+            f"Пробелы рынка (НЕ дописывать как опыт): {gap_lines}\n"
+            f"{target_vac_block}"
+        )
+
+        parsed = call_router_structured(active_router, system_prompt, user_prompt, _ResumeAuditSchema)
+        if isinstance(parsed, _ResumeAuditSchema):
+            used_llm = True
+            seen_before_low: set[str] = set()
+            gap_skill_names = {g["skill"] for g in market_gaps}
+            for item in parsed.edits:
+                b_exact = _locate_substring_in_resume(base_resume_text, item.before)
+                if not b_exact:
+                    continue
+                if b_exact.lower() in seen_before_low:
+                    continue
+                a_clean = sanitize_dashes(item.after)
+                w_clean = sanitize_dashes(item.why) or "Делает формулировку конкретнее и заметнее для рекрутера."
+                sec_clean = sanitize_dashes(item.section) or "Общее"
+                cat_clean = item.category.strip().lower()
+                if cat_clean not in _VALID_AUDIT_CATEGORIES:
+                    cat_clean = "clarity"
+
+                if not _is_meaningful_edit(b_exact, a_clean, source_corpus=full_grounding_corpus):
+                    continue
+                if violates_honesty(a_clean, **guard_ctx) or violates_honesty(w_clean, **guard_ctx):
+                    continue
+                # Не пропускаем правки, которые приписывают отсутствующие навыки из market_gaps
+                newly_added_skills = _extract_audit_skills_from_text(a_clean) - _extract_audit_skills_from_text(
+                    full_grounding_corpus
+                )
+                if newly_added_skills & gap_skill_names:
+                    continue
+
+                seen_before_low.add(b_exact.lower())
+                edits.append(
+                    {
+                        "id": f"edit_{len(edits) + 1}",
+                        "section": sec_clean,
+                        "before": b_exact,
+                        "after": a_clean,
+                        "why": w_clean,
+                        "category": cat_clean,
+                    }
+                )
+                if len(edits) >= 8:
+                    break
+
+    # Если LLM недоступен или после жёсткого анти-мусорного фильтра осталось мало правок - дополняем fallback
+    if len(edits) < 2 and base_resume_text.strip():
+        fallback_edits = _build_deterministic_audit_edits(
+            base_resume_text,
+            pf,
+            highlight_skills,
+            full_grounding_corpus,
+            guard_ctx,
+        )
+        existing_low = {e["before"].lower() for e in edits}
+        for fb in fallback_edits:
+            if fb["before"].lower() in existing_low:
+                continue
+            existing_low.add(fb["before"].lower())
+            edits.append({**fb, "id": f"edit_{len(edits) + 1}"})
+            if len(edits) >= 8:
+                break
+
+    result: dict[str, Any] = {
+        "edits": edits[:8],
+        "highlight_skills": highlight_skills[:8],
+        "market_gaps": market_gaps[:8],
+        "base_resume_text": base_resume_text,
+        "used_llm": used_llm,
+    }
+    if target_vacancy is not None:
+        result["target_vacancy_title"] = sanitize_dashes(str(target_vacancy.get("title") or ""))
+    return sanitize_dashes_deep(result)
+
+
+def _insert_into_section(text: str, section: str, content: str) -> str:
+    """Безопасно вставляет `content` в нужную секцию текста резюме (или добавляет секцию в конец)."""
+    clean_content = content.strip()
+    if not clean_content:
+        return text
+    if not text.strip():
+        return f"{section}\n{clean_content}" if section else clean_content
+
+    sec_low = section.strip().lower()
+    if sec_low:
+        lines = text.splitlines()
+        header_idx: int | None = None
+        for i, ln in enumerate(lines):
+            stripped = ln.strip().lstrip("#").strip(" :").lower()
+            if stripped == sec_low or (len(sec_low) >= 4 and sec_low in stripped and len(stripped) <= 45):
+                header_idx = i
+                break
+
+        if header_idx is not None:
+            # Ищем конец секции (следующий заголовок секции или конец текста)
+            insert_at = len(lines)
+            for j in range(header_idx + 1, len(lines)):
+                cand = lines[j].strip()
+                if not cand:
+                    continue
+                if cand.startswith("#") or _SECTION_HEADER_CANDIDATE_RE.match(cand):
+                    insert_at = j
+                    break
+            # Вставляем перед хвостовыми пустыми строками внутри секции
+            while insert_at > header_idx + 1 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            new_lines = [*lines[:insert_at], clean_content, *lines[insert_at:]]
+            return "\n".join(new_lines)
+
+    if section and section.strip().lower() not in ("общее", "general"):
+        return f"{text.rstrip()}\n\n{section.strip()}\n{clean_content}"
+    return f"{text.rstrip()}\n\n{clean_content}"
+
+
+def _clean_assembled_resume_text(text: str) -> str:
+    """Нормализует переводы строк, убирает длинные тире и схлопывает двойные пустые строки."""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw = sanitize_dashes(raw)
+    lines = [ln.rstrip() for ln in raw.splitlines()]
+    joined = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", joined)
+
+
+def assemble_improved_resume(
+    base_resume_text: str,
+    accepted_edits: list[dict[str, Any]] | Iterable[Any] | None,
+) -> dict[str, Any]:
+    """Применяет выбранные пользователем правки к исходному тексту резюме.
+
+    Алгоритм для каждой правки:
+    1. Точное совпадение `before -> after`.
+    2. Поиск с нормализацией пробелов и дефисов.
+    3. Безопасная вставка в указанную секцию (`section`), если точное вхождение не найдено.
+    Возвращает `{ok: True, assembled_text, applied_count}`.
+    """
+    text = str(base_resume_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    applied_count = 0
+
+    edits_iter: list[dict[str, Any]] = []
+    if isinstance(accepted_edits, Iterable) and not isinstance(accepted_edits, (str, bytes, Mapping)):
+        for item in accepted_edits:
+            d = item if type(item) is dict else to_plain_dict(item)
+            if d:
+                edits_iter.append(d)
+
+    for edit in edits_iter:
+        # Если в словаре явно передан флаг accepted=False - пропускаем
+        if "accepted" in edit and not bool(edit["accepted"]):
+            continue
+
+        before = str(edit.get("before") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        after = sanitize_dashes(str(edit.get("after") or "")).strip()
+        section = sanitize_dashes(str(edit.get("section") or "")).strip()
+
+        if not after:
+            continue
+
+        # 1. Точное совпадение подстроки
+        if before and before in text:
+            text = text.replace(before, after, 1)
+            applied_count += 1
+            continue
+
+        # 2. Поиск с нормализацией пробелов, переводов строк и дефисов
+        if before:
+            parts = re.split(r"\s+", before)
+            if parts:
+                pat = r"\s+".join(re.escape(p).replace(r"\-", r"[-–—]") for p in parts)
+                m = re.search(pat, text, flags=re.IGNORECASE)
+                if m:
+                    text = f"{text[: m.start()]}{after}{text[m.end() :]}"
+                    applied_count += 1
+                    continue
+
+        # 3. Fallback: безопасная вставка в нужную секцию (без дублирования уже присутствующего текста)
+        norm_after = re.sub(r"\s+", " ", after).strip().lower()
+        norm_text = re.sub(r"\s+", " ", text).strip().lower()
+        if norm_after and norm_after not in norm_text:
+            text = _insert_into_section(text, section, after)
+            applied_count += 1
+
+    assembled_text = _clean_assembled_resume_text(text)
+    return {
+        "ok": True,
+        "assembled_text": assembled_text,
+        "applied_count": applied_count,
+    }

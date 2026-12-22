@@ -280,7 +280,7 @@ def test_gui_http_endpoints_state_models_tz_and_detect_chat(tmp_path: Path, monk
         assert r_html.headers.get("Cache-Control") == "no-store, no-cache, must-revalidate"
         assert r_html.headers.get("Pragma") == "no-cache"
         assert "<title>Отклик</title>" in r_html.text
-        assert "v4.1.0 · билд " in r_html.text
+        assert f"v{__import__('job_radar').__version__} · билд " in r_html.text
         assert "__BUILD_BADGE__" not in r_html.text
 
         # 1. GET /api/state: провайдеры, модели, дефолтная модель Gemini, локальный TZ, build_badge и no-cache
@@ -296,9 +296,9 @@ def test_gui_http_endpoints_state_models_tz_and_detect_chat(tmp_path: Path, monk
         assert payload["state"]["model"] == DEFAULT_GEMINI_MODEL
         assert payload["state"]["tz_offset_hours"] == expected_tz
         assert payload["default_tz_offset"] == expected_tz
-        assert payload["build_badge"].startswith("v4.1.0 · билд ")
+        assert payload["build_badge"].startswith(f"v{__import__('job_radar').__version__} · билд ")
         assert payload["project_root"]
-        assert len(payload["sources"]) == 10
+        assert len(payload["sources"]) == 13
         assert all(src_id != "superjob" for src_id, _ in payload["sources"])
 
         # 2. POST /api/detect-chat: пустой токен -> 400

@@ -49,8 +49,8 @@ export const OtklikLogoMark: React.FC<{ size?: number }> = ({ size = 30 }) => (
     }}
   >
     <svg width={size * 0.66} height={size * 0.66} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3" y="8" width="11" height="11" rx="3.2" fill="#94A3B8" fillOpacity="0.45" />
-      <rect x="9" y="4" width="11" height="11" rx="3.2" fill="#2563EB" />
+      <rect x="3" y="8" width="11" height="11" rx="3.2" fill="var(--text-muted)" fillOpacity="0.4" />
+      <rect x="9" y="4" width="11" height="11" rx="3.2" fill="var(--accent-primary)" />
     </svg>
   </span>
 );
@@ -123,6 +123,7 @@ interface SidebarProps {
   onRefreshInbox: () => void;
   onRunPipeline: () => void;
   isPipelineRunning: boolean;
+  pipelineLogLine?: string;
   schedulerInfo?: SchedulerInfo;
   onOpenAutopilot: () => void;
 }
@@ -150,6 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRefreshInbox,
   onRunPipeline,
   isPipelineRunning,
+  pipelineLogLine,
   schedulerInfo,
   onOpenAutopilot,
 }) => {
@@ -346,37 +348,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Разделитель */}
       <div className="mx-5 border-t shrink-0" style={{ borderColor: "var(--border-hairline)" }} />
 
-      {/* 3. Секция «Новые совпадения» с воздухом и иконкой фильтра */}
-      <div className="px-5 pt-4 pb-2.5 flex items-center justify-between gap-2 shrink-0 relative" ref={filterRef}>
-        <span className="text-[13px] font-semibold whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+      {/* 3. Секция «Новые совпадения» с фильтрами и явной кнопкой «Искать» */}
+      <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-1.5 shrink-0 relative" ref={filterRef}>
+        <span className="text-[12.5px] font-semibold whitespace-nowrap truncate" style={{ color: "var(--text-muted)" }}>
           Новые совпадения
         </span>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             data-testid="inbox-filters-btn"
             onClick={() => setFilterOpen((v) => !v)}
-            className="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            className="h-7 px-2 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap"
             style={{
               backgroundColor: filterOpen || hasCustomFilters ? "var(--accent-soft)" : "transparent",
               color: filterOpen || hasCustomFilters ? "var(--accent-soft-text)" : "var(--text-secondary)",
             }}
             title={`Фильтры очереди (от ${filters.minScore}%)`}
           >
-            <SlidersHorizontal size={13} strokeWidth={1.9} />
+            <SlidersHorizontal size={12.5} strokeWidth={1.9} />
             <span>Фильтры</span>
           </button>
 
           <button
             type="button"
-            onClick={onRefreshInbox}
-            className="h-7 w-7 rounded-lg inline-flex items-center justify-center transition-colors hover:bg-[var(--bg-hover)] shrink-0"
-            style={{ color: "var(--text-muted)" }}
-            title="Обновить список"
-            aria-label="Обновить список"
+            data-testid="btn-sidebar-search"
+            onClick={() => {
+              if (!isPipelineRunning) {
+                onRunPipeline();
+              } else {
+                onRefreshInbox();
+              }
+            }}
+            disabled={isPipelineRunning}
+            className="h-7 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: isPipelineRunning ? "var(--accent-soft)" : "var(--bg-surface)",
+              borderColor: isPipelineRunning ? "var(--accent-soft-border)" : "var(--border-hairline)",
+              color: isPipelineRunning ? "var(--accent-soft-text)" : "var(--text-primary)",
+            }}
+            title="Запустить поиск новых вакансий по площадкам"
           >
-            <RefreshCw size={13.5} strokeWidth={1.9} className={loadingInbox ? "animate-spin" : ""} />
+            <RefreshCw
+              size={12.5}
+              strokeWidth={2}
+              className={isPipelineRunning || loadingInbox ? "animate-spin" : ""}
+            />
+            <span>{isPipelineRunning ? "Ищем..." : "Искать"}</span>
           </button>
         </div>
 
@@ -547,6 +565,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      {/* Живая полоска статуса сбора в шапке списка */}
+      {isPipelineRunning && (
+        <div
+          data-testid="sidebar-search-status-bar"
+          className="mx-3.5 mb-2 rounded-xl border px-3 py-2 flex items-center gap-2 text-[12px] font-medium shrink-0 animate-fade-up"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            borderColor: "var(--accent-soft-border)",
+            color: "var(--accent-soft-text)",
+          }}
+          title={pipelineLogLine || "Ищем вакансии на подключённых площадках..."}
+        >
+          <Loader2 size={13.5} strokeWidth={2.2} className="animate-spin shrink-0" />
+          <span className="truncate">
+            {pipelineLogLine ? `Ищем вакансии: ${pipelineLogLine}` : "Ищем вакансии..."}
+          </span>
+        </div>
+      )}
 
       {/* 4. Воздушный список карточек очереди с явно видимым скроллбаром */}
       <div className="flex-1 min-h-0 overflow-y-auto visible-scroll px-3.5 pb-4 space-y-1.5">

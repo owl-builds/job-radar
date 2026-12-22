@@ -9,6 +9,7 @@
   --bg-canvas: #f5f7fb;
   --bg-settings-canvas: #eff3f9;
   --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
   --bg-studio: #e6ecf5;
   --border-studio: #c6d0df;
   --bg-conditions: #e9eff7;
@@ -72,73 +73,74 @@
 }
 
 [data-theme="dark"] {
-  --bg-outer: #0e1118;
-  --bg-sidebar: #13161f;
-  --border-sidebar: #232938;
-  --bg-sidebar-active: rgba(37, 99, 235, 0.22);
-  --shadow-sidebar-active: none;
+  --bg-outer: #0d0e10;
+  --bg-sidebar: #17181b;
+  --border-sidebar: rgba(255, 255, 255, 0.08);
+  --bg-sidebar-active: #25262b;
+  --shadow-sidebar-active: 0 1px 2px rgba(0, 0, 0, 0.28);
 
-  --bg-canvas: #181c26;
-  --bg-settings-canvas: #141821;
-  --bg-surface: #1d2230;
-  --bg-studio: #1f2432;
-  --border-studio: #2d3548;
-  --bg-conditions: #1f2432;
-  --bg-subtle: #232938;
-  --bg-hover: #293145;
-  --bg-letter: #151923;
+  --bg-canvas: #111214;
+  --bg-settings-canvas: #111214;
+  --bg-surface: #1e1f23;
+  --bg-elevated: #25262b;
+  --bg-studio: #17181b;
+  --border-studio: rgba(255, 255, 255, 0.08);
+  --bg-conditions: #1e1f23;
+  --bg-subtle: #25262b;
+  --bg-hover: #2a2c32;
+  --bg-letter: #141518;
 
-  --border-hairline: #272e40;
-  --border-strong: #374159;
-  --border-focus: #3b82f6;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-focus: #5b82e8;
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #ececed;
+  --text-secondary: #9a9ca2;
+  --text-muted: #6c6f77;
 
-  --accent-primary: #2563eb;
-  --accent-primary-hover: #3b82f6;
+  --accent-primary: #5b82e8;
+  --accent-primary-hover: #6d90ec;
   --accent-primary-fg: #ffffff;
-  --accent-soft: rgba(37, 99, 235, 0.2);
-  --accent-soft-border: rgba(59, 130, 246, 0.38);
-  --accent-soft-text: #93c5fd;
+  --accent-soft: rgba(91, 130, 232, 0.12);
+  --accent-soft-border: rgba(91, 130, 232, 0.26);
+  --accent-soft-text: #9ab4f5;
 
-  --card-pro-bg: rgba(16, 185, 129, 0.08);
-  --card-pro-border: rgba(16, 185, 129, 0.24);
-  --card-caution-bg: rgba(245, 158, 11, 0.08);
-  --card-caution-border: rgba(245, 158, 11, 0.24);
+  --card-pro-bg: rgba(62, 180, 128, 0.08);
+  --card-pro-border: rgba(62, 180, 128, 0.2);
+  --card-caution-bg: rgba(217, 155, 56, 0.08);
+  --card-caution-border: rgba(217, 155, 56, 0.2);
 
-  --btn-secondary-bg: #262d3f;
-  --btn-secondary-hover: #303950;
+  --btn-secondary-bg: #25262b;
+  --btn-secondary-hover: #2e3037;
 
-  --pill-dark-bg: #f1f5f9;
-  --pill-dark-fg: #13161f;
+  --pill-dark-bg: #ececed;
+  --pill-dark-fg: #111214;
 
-  --status-high: #34d399;
-  --status-high-solid: #22c55e;
-  --status-high-bg: rgba(16, 185, 129, 0.14);
-  --status-high-border: rgba(16, 185, 129, 0.32);
+  --status-high: #5ac998;
+  --status-high-solid: #3eb480;
+  --status-high-bg: rgba(62, 180, 128, 0.11);
+  --status-high-border: rgba(62, 180, 128, 0.24);
 
-  --status-mid: #fbbf24;
-  --status-mid-solid: #f59e0b;
-  --status-mid-bg: rgba(245, 158, 11, 0.14);
-  --status-mid-border: rgba(245, 158, 11, 0.32);
+  --status-mid: #e6b45a;
+  --status-mid-solid: #d99b38;
+  --status-mid-bg: rgba(217, 155, 56, 0.11);
+  --status-mid-border: rgba(217, 155, 56, 0.24);
 
-  --status-danger: #f87171;
-  --status-danger-bg: rgba(239, 68, 68, 0.14);
-  --status-danger-border: rgba(239, 68, 68, 0.32);
+  --status-danger: #e57a7a;
+  --status-danger-bg: rgba(229, 122, 122, 0.11);
+  --status-danger-border: rgba(229, 122, 122, 0.24);
 
-  --flag-tag-bg: rgba(239, 68, 68, 0.12);
-  --flag-tag-border: rgba(248, 113, 113, 0.3);
-  --flag-tag-text: #fca5a5;
+  --flag-tag-bg: rgba(229, 122, 122, 0.1);
+  --flag-tag-border: rgba(229, 122, 122, 0.22);
+  --flag-tag-text: #e99b9b;
 
-  --scrollbar-thumb: rgba(148, 163, 184, 0.35);
-  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.58);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 
-  --shadow-app: 0 18px 48px -12px rgba(0, 0, 0, 0.65);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-studio: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
-  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.58), 0 4px 12px -4px rgba(0, 0, 0, 0.36);
-  --shadow-toast: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 4px 14px -4px rgba(0, 0, 0, 0.4);
-  --backdrop: rgba(0, 0, 0, 0.55);
+  --shadow-app: 0 20px 50px -16px rgba(0, 0, 0, 0.72);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.26);
+  --shadow-studio: 0 8px 24px -10px rgba(0, 0, 0, 0.45);
+  --shadow-popover: 0 14px 36px -8px rgba(0, 0, 0, 0.65), 0 4px 12px -4px rgba(0, 0, 0, 0.42);
+  --shadow-toast: 0 16px 40px -8px rgba(0, 0, 0, 0.68), 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+  --backdrop: rgba(0, 0, 0, 0.62);
 }

@@ -15,6 +15,12 @@ export type AuditVerdict = "clean" | "suspicious" | "high_risk" | "";
 
 export type LearningScope = "all" | "scoring" | "audit" | "letter";
 
+export type GenderMode = "auto" | "female" | "male" | "neutral";
+export type TargetMarket = "ru" | "cis" | "global_en";
+export type TargetLanguage = "ru" | "en";
+export type ProfessionDomain = "general" | "it" | "business_ved" | "creative";
+export type SourceHealthCode = "matched" | "no_matches" | "empty_ok" | "error" | "disabled";
+
 export interface LlmProviderCard {
   id: string;
   provider: string;
@@ -104,6 +110,9 @@ export interface SourceHealthItem {
   collected?: number;
   matched?: number;
   applied?: number;
+  health_code?: SourceHealthCode | string;
+  health_label?: string;
+  rejected_count?: number;
 }
 
 export interface GuiFormState {
@@ -153,6 +162,13 @@ export interface GuiFormState {
   strict_precheck: boolean;
   enabled_sources: Record<string, boolean>;
   telegram_channels: string[];
+  gender_mode?: GenderMode;
+  target_market?: TargetMarket;
+  target_language?: TargetLanguage;
+  profession_domain?: ProfessionDomain;
+  notify_desktop?: boolean;
+  notify_telegram?: boolean;
+  notify_sound?: boolean;
 }
 
 export interface DeadProviderInfo {
@@ -493,4 +509,131 @@ export interface KeysBundleImportResponse {
     telegram_updated: boolean;
     settings_updated: boolean;
   };
+}
+
+/* ==================== КОНТРАКТЫ API v4.2 ==================== */
+
+export interface SourceRejectionReasonSummary {
+  code: string;
+  label: string;
+  count: number;
+}
+
+export interface RejectedVacancyItem {
+  id: number;
+  title: string;
+  company: string;
+  source: string;
+  salary_text?: string;
+  reason_code: string;
+  reason_label: string;
+  score: number;
+  url?: string;
+}
+
+export interface SourceRejectionsResponse {
+  ok: boolean;
+  source?: string;
+  total_rejected: number;
+  by_reason: SourceRejectionReasonSummary[];
+  items: RejectedVacancyItem[];
+}
+
+export interface RestoreVacancyResponse {
+  ok: boolean;
+  id: number;
+}
+
+export interface CompanyBlacklistV4Response {
+  ok: boolean;
+  company_blacklist: string[];
+}
+
+export interface ManualImportVacancyRequest {
+  title?: string;
+  company?: string;
+  url?: string;
+  raw_text: string;
+  profile_id?: string;
+}
+
+export interface ManualImportVacancyResponse {
+  ok: boolean;
+  vacancy_id: number;
+  score: number;
+  summary: string;
+}
+
+export interface MarketPresetRequest {
+  target_market: TargetMarket;
+  target_language: TargetLanguage;
+  profession_domain: ProfessionDomain;
+  profile_id?: string;
+}
+
+export interface MarketPresetResponse {
+  ok: boolean;
+  enabled_sources: Record<string, boolean>;
+}
+
+export interface ResumeStudioEdit {
+  id: string;
+  section: string;
+  before: string;
+  after: string;
+  why: string;
+  category?: string;
+}
+
+export interface ResumeStudioHighlightSkill {
+  skill: string;
+  frequency: number;
+  why: string;
+}
+
+export interface ResumeStudioMarketGap {
+  skill: string;
+  frequency: number;
+  note: string;
+}
+
+export interface ResumeStudioAuditResponse {
+  ok: boolean;
+  edits: ResumeStudioEdit[];
+  highlight_skills: ResumeStudioHighlightSkill[];
+  market_gaps: ResumeStudioMarketGap[];
+  base_resume_text: string;
+}
+
+export interface ResumeStudioAssembleResponse {
+  ok: boolean;
+  assembled_text: string;
+  applied_count: number;
+}
+
+export interface ResumeStudioExportDocxResponse {
+  ok: boolean;
+  filename: string;
+  content_b64: string;
+}
+
+export interface ResumeStudioBuildFromScratchRequest {
+  target_role: string;
+  experience_notes: string;
+  skills_text: string;
+  languages_text: string;
+  education_text: string;
+  gender_mode?: GenderMode;
+  target_language?: TargetLanguage;
+  profile_id?: string;
+}
+
+export interface ResumeStudioBuildFromScratchResponse {
+  ok: boolean;
+  resume_text: string;
+  suggested_skills: string[];
+}
+
+export interface ResumeStudioApplyProfileResponse {
+  ok: boolean;
 }

@@ -110,6 +110,7 @@ from job_radar.v4_api import (
     handle_v4_get,
     handle_v4_post,
 )
+from job_radar.v42_filters_api import compute_source_health
 
 _SUBPROCESS_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
@@ -171,6 +172,9 @@ ALL_SOURCES: list[tuple[str, str]] = [
     ("telegram", "Telegram-каналы"),
     ("remotive", "Remotive (EN)"),
     ("remoteok", "RemoteOK (EN)"),
+    ("arbeitnow", "Arbeitnow (EN)"),
+    ("jobicy", "Jobicy (EN)"),
+    ("weworkremotely", "WeWorkRemotely (EN)"),
 ]
 
 DEFAULT_TG_CHANNELS = [
@@ -828,9 +832,19 @@ class GuiFormState:
             "telegram": True,
             "remotive": False,
             "remoteok": False,
+            "arbeitnow": False,
+            "jobicy": False,
+            "weworkremotely": False,
         }
     )
     telegram_channels: list[str] = field(default_factory=lambda: list(DEFAULT_TG_CHANNELS))
+    gender_mode: str = "auto"
+    target_market: str = "ru"
+    target_language: str = "ru"
+    profession_domain: str = "general"
+    notify_desktop: bool = True
+    notify_telegram: bool = False
+    notify_sound: bool = False
 
 
 def _to_str_list(val: Any) -> list[str]:
@@ -1051,6 +1065,14 @@ def _apply_profile_to_state(state: GuiFormState, p: ProfileConfig) -> None:
     state.enabled_sources = {k: bool(p.sources.enabled.get(k, False)) for k, _ in ALL_SOURCES}
     if p.sources.telegram_channels:
         state.telegram_channels = list(p.sources.telegram_channels)
+    state.gender_mode = str(getattr(p, "gender_mode", "auto") or "auto")
+    state.target_market = str(getattr(p, "target_market", "ru") or "ru")
+    state.target_language = str(getattr(p, "target_language", p.language) or p.language or "ru")
+    state.language = "en" if state.target_language == "en" else "ru"
+    state.profession_domain = str(getattr(p, "profession_domain", "general") or "general")
+    state.notify_desktop = bool(getattr(p, "notify_desktop", True))
+    state.notify_telegram = bool(getattr(p, "notify_telegram", False))
+    state.notify_sound = bool(getattr(p, "notify_sound", False))
 
 
 def list_configured_profiles(base_dir: Path) -> list[dict[str, Any]]:
@@ -1147,7 +1169,15 @@ def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> l
                 """
                 SELECT source,
                        COUNT(*) AS collected,
-                       SUM(CASE WHEN score >= ? THEN 1 ELSE 0 END) AS matched,
+                       SUM(
+                           CASE
+                               WHEN status NOT IN ('skipped', 'pending')
+                                    AND COALESCE(user_status, 'new') != 'irrelevant'
+                                    AND score >= ?
+                                    AND py_audit_verdict(deep_audit_json) != 'high_risk'
+                               THEN 1 ELSE 0
+                           END
+                       ) AS matched,
                        SUM(
                            CASE
                                WHEN user_status IN ('applied', 'interview', 'offer', 'rejected')
@@ -1173,20 +1203,31 @@ def get_source_health_report(base_dir: Path, profile_id: str | None = None) -> l
     for key, label in ALL_SOURCES:
         info = by_src.get(key, {})
         fn = funnel_by_src.get(key, {})
+        enabled_flag = bool(st.enabled_sources.get(key, False))
+        collected_cnt = int(fn.get("collected") or 0)
+        matched_cnt = int(fn.get("matched") or 0)
+        last_err_str = str(info.get("last_error") or "")
+        health_meta = compute_source_health(
+            collected=collected_cnt,
+            matched=matched_cnt,
+            enabled=enabled_flag,
+            last_error=last_err_str,
+        )
         report.append(
             {
                 "source": key,
                 "label": label,
-                "enabled": bool(st.enabled_sources.get(key, False)),
+                "enabled": enabled_flag,
                 "runs": int(info.get("runs") or 0),
                 "total_fetched": int(info.get("total_fetched") or 0),
                 "total_errors": int(info.get("total_errors") or 0),
                 "last_fetched": int(info.get("last_fetched") or 0),
-                "last_error": str(info.get("last_error") or ""),
+                "last_error": last_err_str,
                 "last_run": str(info.get("last_run") or ""),
-                "collected": int(fn.get("collected") or 0),
-                "matched": int(fn.get("matched") or 0),
+                "collected": collected_cnt,
+                "matched": matched_cnt,
                 "applied": int(fn.get("applied") or 0),
+                **health_meta,
             }
         )
     return report
@@ -1242,6 +1283,22 @@ def load_gui_state(base_dir: Path, profile_id: str | None = None) -> GuiFormStat
                 if chosen is None:
                     chosen = next((prof for prof in settings.config.profiles if prof.enabled), settings.config.profiles[0])
                 _apply_profile_to_state(state, chosen)
+                prof_fields_set = getattr(chosen, "model_fields_set", set())
+                cfg_fields_set = getattr(settings.config, "model_fields_set", set())
+                for attr_name in (
+                    "gender_mode",
+                    "target_market",
+                    "target_language",
+                    "profession_domain",
+                    "notify_desktop",
+                    "notify_telegram",
+                    "notify_sound",
+                ):
+                    if attr_name not in prof_fields_set and attr_name in cfg_fields_set:
+                        setattr(state, attr_name, getattr(settings.config, attr_name))
+                if "notify_telegram" not in prof_fields_set and "notify_telegram" not in cfg_fields_set:
+                    state.notify_telegram = bool(state.telegram_bot_token and state.telegram_chat_id)
+                state.language = "en" if state.target_language == "en" else "ru"
         except Exception:
             pass
 
@@ -1290,19 +1347,41 @@ def state_from_dict(data: dict[str, Any]) -> GuiFormState:
     )
     first = norm_cards[0]
 
+    raw_gm = str(data.get("gender_mode") or "auto").strip().lower()
+    gender_mode = raw_gm if raw_gm in ("auto", "female", "male", "neutral") else "auto"
+
+    raw_tm = str(data.get("target_market") or "ru").strip().lower()
+    target_market = raw_tm if raw_tm in ("ru", "cis", "global_en") else "ru"
+
+    raw_tl = str(
+        data.get("target_language")
+        or data.get("language")
+        or ("en" if target_market == "global_en" else "ru")
+    ).strip().lower()
+    target_language = "en" if raw_tl == "en" else "ru"
+
+    raw_pd = str(data.get("profession_domain") or "general").strip().lower()
+    profession_domain = raw_pd if raw_pd in ("general", "it", "business_ved", "creative") else "general"
+
+    tg_tok_clean = str(data.get("telegram_bot_token") or "").strip()
+    tg_chat_clean = str(data.get("telegram_chat_id") or "").strip()
+    notify_desktop = _parse_bool(data.get("notify_desktop"), True)
+    notify_telegram = _parse_bool(data.get("notify_telegram"), bool(tg_tok_clean and tg_chat_clean))
+    notify_sound = _parse_bool(data.get("notify_sound"), False)
+
     return GuiFormState(
         provider_label=_provider_label_for_kind(first["provider"]),
         api_key=first["api_key"],
         model=first["model"],
         base_url=first["base_url"],
         llm_providers=norm_cards,
-        telegram_bot_token=str(data.get("telegram_bot_token") or "").strip(),
-        telegram_chat_id=str(data.get("telegram_chat_id") or "").strip(),
+        telegram_bot_token=tg_tok_clean,
+        telegram_chat_id=tg_chat_clean,
         tz_offset_hours=tz_val,
         profile_id=str(data.get("profile_id") or "my_track").strip(),
         profile_name=str(data.get("profile_name") or "My Profile").strip(),
         profile_enabled=_parse_bool(data.get("profile_enabled"), True),
-        language="en" if str(data.get("language") or "ru") == "en" else "ru",
+        language=target_language,
         bio=str(data.get("bio") or "").strip(),
         email=str(data.get("email") or "").strip(),
         portfolio_url=str(data.get("portfolio_url") or "").strip(),
@@ -1348,6 +1427,13 @@ def state_from_dict(data: dict[str, Any]) -> GuiFormState:
         strict_precheck=_parse_bool(data.get("strict_precheck"), True),
         enabled_sources=enabled_clean,
         telegram_channels=_to_str_list(data.get("telegram_channels")) or list(DEFAULT_TG_CHANNELS),
+        gender_mode=gender_mode,
+        target_market=target_market,
+        target_language=target_language,
+        profession_domain=profession_domain,
+        notify_desktop=notify_desktop,
+        notify_telegram=notify_telegram,
+        notify_sound=notify_sound,
     )
 
 
@@ -1474,11 +1560,19 @@ def save_gui_state(
     ] or existing_yaml_rules
     resolved_blacklist = list(state.company_blacklist) or existing_yaml_blacklist
 
+    eff_lang = "en" if (state.target_language == "en" or state.language == "en") else "ru"
     profile = ProfileConfig(
         id=pid_clean,
         name=state.profile_name.strip() or "My Profile",
         enabled=bool(state.profile_enabled),
-        language="en" if state.language == "en" else "ru",
+        language=eff_lang,
+        gender_mode=state.gender_mode,  # type: ignore[arg-type]
+        target_market=state.target_market,  # type: ignore[arg-type]
+        target_language=eff_lang,
+        profession_domain=state.profession_domain,  # type: ignore[arg-type]
+        notify_desktop=bool(state.notify_desktop),
+        notify_telegram=bool(state.notify_telegram),
+        notify_sound=bool(state.notify_sound),
         bio=state.bio.strip(),
         email=state.email.strip(),
         portfolio_url=state.portfolio_url.strip(),
@@ -1586,6 +1680,13 @@ def save_gui_state(
     cfg_raw["version"] = 2
     cfg_raw["tz_offset_hours"] = int(state.tz_offset_hours)
     cfg_raw["active_profile_id"] = profile.id
+    cfg_raw["gender_mode"] = profile.gender_mode
+    cfg_raw["target_market"] = profile.target_market
+    cfg_raw["target_language"] = profile.target_language
+    cfg_raw["profession_domain"] = profile.profession_domain
+    cfg_raw["notify_desktop"] = bool(profile.notify_desktop)
+    cfg_raw["notify_telegram"] = bool(profile.notify_telegram)
+    cfg_raw["notify_sound"] = bool(profile.notify_sound)
     llm_section = cfg_raw.setdefault("llm", {})
     if not isinstance(llm_section, dict):
         llm_section = {}
@@ -2733,6 +2834,21 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 self._send_spa_index()
                 return
 
+            if path == "/api/settings":
+                qs = parse_qs(urlparse(self.path).query)
+                req_pid = (qs.get("profile_id") or [""])[0].strip() or None
+                st = load_gui_state(base_dir, profile_id=req_pid)
+                st_dict = asdict(st)
+                self._send_json(
+                    {
+                        "ok": True,
+                        **st_dict,
+                        "state": st_dict,
+                        "source_health": get_source_health_report(base_dir, profile_id=st.profile_id),
+                    }
+                )
+                return
+
             if path == "/api/state":
                 qs = parse_qs(urlparse(self.path).query)
                 req_pid = (qs.get("profile_id") or [""])[0].strip() or None
@@ -2901,6 +3017,37 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 body = self._read_json()
             except Exception as exc:
                 self._send_json({"error": f"Некорректный JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/settings":
+                try:
+                    incoming = body.get("state") if isinstance(body.get("state"), dict) else body
+                    incoming_dict = dict(incoming) if isinstance(incoming, dict) else {}
+                    req_pid = str(incoming_dict.get("profile_id") or body.get("profile_id") or "").strip() or None
+                    base_st = asdict(load_gui_state(base_dir, profile_id=req_pid))
+                    merged = {**base_st, **incoming_dict}
+                    if isinstance(incoming_dict.get("enabled_sources"), dict):
+                        merged["enabled_sources"] = {
+                            **(base_st.get("enabled_sources") or {}),
+                            **incoming_dict["enabled_sources"],
+                        }
+                    st = state_from_dict(merged)
+                    prev_pid = str(body.get("previous_profile_id") or base_st.get("profile_id") or "").strip() or None
+                    _, _, prof_p = save_gui_state(base_dir, st, previous_profile_id=prev_pid)
+                    saved_pid = prof_p.name.removesuffix(".local.yaml")
+                    reloaded = load_gui_state(base_dir, profile_id=saved_pid)
+                    reloaded_dict = asdict(reloaded)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            **reloaded_dict,
+                            "state": reloaded_dict,
+                            "profile_id": saved_pid,
+                            "source_health": get_source_health_report(base_dir, profile_id=saved_pid),
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/save":
@@ -3481,7 +3628,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             if path == "/api/run":
                 with log_lock:
                     if run_state["running"]:
-                        self._send_json({"message": "Запуск уже выполняется — дождись завершения."})
+                        self._send_json({"message": "Запуск уже выполняется - дождитесь завершения."})
                         return
                     run_state["running"] = True
                 dry_run = bool(body.get("dry_run", False))
@@ -3514,7 +3661,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                         settings = load_runtime_settings(config_path=base_dir / "config.yaml", base_dir=base_dir)
                         all_known_ids = {p.id for p in settings.config.profiles}
                         prof_filter = requested_profile_id if (requested_profile_id and requested_profile_id in all_known_ids) else None
-                        run_pipeline(
+                        summary_report = run_pipeline(
                             settings,
                             profile_filter=prof_filter,
                             dry_run=dry_run,
@@ -3523,6 +3670,37 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                             run_mode="manual",
                         )
                         _append_log(f"=== {lbl} завершён! Отчёты в папке output/ ===")
+                        if not dry_run and isinstance(summary_report, dict):
+                            try:
+                                from desktop.notifications import notify_collection_finished
+
+                                prof_summaries = summary_report.get("profiles") or {}
+                                new_matches = sum(
+                                    int(rep.get("matched") or 0)
+                                    for rep in prof_summaries.values()
+                                    if isinstance(rep, dict)
+                                )
+                                active_prof = next(
+                                    (
+                                        p
+                                        for p in settings.config.profiles
+                                        if (prof_filter and p.id == prof_filter) or (not prof_filter and p.enabled)
+                                    ),
+                                    settings.config.profiles[0] if settings.config.profiles else None,
+                                )
+                                want_desktop = bool(
+                                    getattr(active_prof, "notify_desktop", getattr(settings.config, "notify_desktop", True))
+                                )
+                                want_sound = bool(
+                                    getattr(active_prof, "notify_sound", getattr(settings.config, "notify_sound", False))
+                                )
+                                notify_collection_finished(
+                                    new_matches_count=new_matches,
+                                    notify_desktop=want_desktop,
+                                    play_sound=want_sound,
+                                )
+                            except Exception:
+                                pass
                     except Exception as exc:
                         _append_log(f"[ERR] Ошибка запуска: {exc}")
                     finally:

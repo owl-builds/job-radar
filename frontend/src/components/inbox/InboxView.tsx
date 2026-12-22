@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   EyeOff,
   Globe,
@@ -18,6 +19,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { api } from "../../api/client";
 import type {
@@ -72,6 +74,9 @@ interface InboxViewProps {
   onConfirmApplied: (vac: VacancyItem) => Promise<void>;
   onSkipVacancy: (vac: VacancyItem) => Promise<void>;
   onBlacklistCompany: (vac: VacancyItem) => Promise<void>;
+  learningRules: LearningRule[];
+  onDeleteLearningRule: (ruleId: number) => Promise<void>;
+  onOpenManualImport: () => void;
   onRulesChanged: (rules: LearningRule[]) => void;
   onRulesAndExamplesUpdated: (rules: LearningRule[], examples: LetterExample[]) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -99,6 +104,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   onConfirmApplied,
   onSkipVacancy,
   onBlacklistCompany,
+  learningRules,
+  onDeleteLearningRule,
+  onOpenManualImport,
   onRulesChanged,
   onRulesAndExamplesUpdated,
   onNotify,
@@ -627,6 +635,16 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
             <button
               type="button"
+              data-testid="inbox-zero-manual-import"
+              onClick={onOpenManualImport}
+              className="btn-outline h-12 px-5 rounded-xl text-[15px] font-medium inline-flex items-center gap-2"
+            >
+              <ClipboardPaste size={16} strokeWidth={1.9} />
+              <span>Добавить вакансию вручную</span>
+            </button>
+
+            <button
+              type="button"
               data-testid="inbox-zero-show-borderline"
               onClick={() =>
                 onChangeFilters({
@@ -750,13 +768,25 @@ export const InboxView: React.FC<InboxViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0 text-[13.5px] font-medium whitespace-nowrap">
+            <div className="flex items-center gap-2.5 shrink-0 text-[13px] font-medium whitespace-nowrap">
+              <button
+                type="button"
+                data-testid="btn-manual-import-vacancy"
+                onClick={onOpenManualImport}
+                className="btn-outline h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12.5px] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+                title="Вставить вакансию с LinkedIn или другого сайта вручную"
+              >
+                <ClipboardPaste size={13.5} strokeWidth={1.9} />
+                <span>Добавить вручную</span>
+              </button>
+
               {activeVacancy.url && (
                 <a
                   href={activeVacancy.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 transition-colors hover:underline"
+                  className="inline-flex items-center gap-1 transition-colors hover:underline text-[13.5px]"
                   style={{ color: "var(--accent-soft-text)" }}
                 >
                   <span>Открыть вакансию</span>
@@ -801,7 +831,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       style={{ color: "var(--status-danger)" }}
                     >
                       <Ban size={15} strokeWidth={1.9} className="shrink-0" />
-                      <span>Скрыть все вакансии этой компании (в ЧС)</span>
+                      <span>Скрыть компанию навсегда</span>
                     </button>
 
                     <button
@@ -1685,105 +1715,153 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
         {/* Режим 2: Пожелания для ИИ прямо в правой студии (вакансия слева остаётся перед глазами!) */}
         {studioTab === "train" && (
-          <form
-            onSubmit={handleIngestCritique}
+          <div
             data-testid="inbox-train-panel"
-            className="flex-1 min-h-0 rounded-xl border p-4 flex flex-col gap-3"
+            className="flex-1 min-h-0 rounded-xl border p-4 flex flex-col gap-3 overflow-hidden"
             style={{
               backgroundColor: "var(--bg-letter)",
               borderColor: "var(--border-hairline)",
             }}
           >
-            <div className="shrink-0 space-y-1">
-              <div className="text-[14.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                Подскажите ИИ, что учесть на будущее
+            <form onSubmit={handleIngestCritique} className="flex flex-col gap-2.5 shrink-0">
+              <div className="space-y-0.5">
+                <div className="text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  Подскажите ИИ, что учесть на будущее
+                </div>
+                <p className="text-[12.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>
+                  Напишите своими словами, что учитывать в оценке или письмах
+                </p>
               </div>
-              <p className="text-[13px] leading-snug" style={{ color: "var(--text-secondary)" }}>
-                Напишите своими словами, что учитывать в оценке или письмах, либо вставьте разбор ошибок
-              </p>
-            </div>
 
-            {/* Аккуратные пилюли выбора области */}
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {(
-                [
-                  { id: "all" as const, label: "Весь поиск" },
-                  { id: "scoring" as const, label: "Оценка вакансий" },
-                  { id: "letter" as const, label: "Стиль писем" },
-                ] as const
-              ).map((opt) => {
-                const active = critiqueScope === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setCritiqueScope(opt.id)}
-                    className="h-7.5 px-3 rounded-lg border text-[12.5px] font-medium transition-colors"
-                    style={{
-                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-canvas)",
-                      borderColor: active ? "var(--accent-soft-border)" : "var(--border-hairline)",
-                      color: active ? "var(--accent-soft-text)" : "var(--text-secondary)",
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+              {/* Аккуратные пилюли выбора области */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all" as const, label: "Весь поиск" },
+                    { id: "scoring" as const, label: "Оценка вакансий" },
+                    { id: "letter" as const, label: "Стиль писем" },
+                  ] as const
+                ).map((opt) => {
+                  const active = critiqueScope === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setCritiqueScope(opt.id)}
+                      className="h-7 px-2.5 rounded-lg border text-[12px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-canvas)",
+                        borderColor: active ? "var(--accent-soft-border)" : "var(--border-hairline)",
+                        color: active ? "var(--accent-soft-text)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-            <textarea
-              value={critiqueText}
-              onChange={(e) => setCritiqueText(e.target.value)}
-              placeholder="Например: не предлагать вакансии с обязательным офисом / в письмах делать акцент на реальных задачах, или вставьте разбор ошибок..."
-              className="flex-1 min-h-[120px] w-full rounded-xl border p-3.5 text-[14px] leading-[1.58] resize-none outline-none"
-              style={{
-                backgroundColor: "var(--bg-surface)",
-                borderColor: "var(--border-hairline)",
-                color: "var(--text-primary)",
-              }}
-            />
-
-            <button
-              type="submit"
-              data-testid="btn-ingest-critique"
-              disabled={!critiqueText.trim() || critiqueLoading}
-              className="btn-primary w-full h-10 px-5 rounded-xl text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0"
-            >
-              {critiqueLoading ? (
-                <Loader2 size={15} strokeWidth={2} className="animate-spin" />
-              ) : (
-                <Brain size={15} strokeWidth={1.9} />
-              )}
-              <span>{critiqueLoading ? "Запоминаю..." : "Запомнить правило"}</span>
-            </button>
-
-            {critiqueResult && (
-              <div
-                className="rounded-xl border p-3 space-y-1.5 text-[13px] shrink-0 max-h-[148px] overflow-y-auto"
+              <textarea
+                rows={4}
+                value={critiqueText}
+                onChange={(e) => setCritiqueText(e.target.value)}
+                placeholder="Например: не предлагать вакансии с обязательным офисом / в письмах делать акцент на реальных задачах..."
+                className="w-full rounded-xl border p-3 text-[13.5px] leading-[1.52] resize-none outline-none"
                 style={{
-                  backgroundColor: "var(--status-high-bg)",
-                  borderColor: "var(--status-high-border)",
-                  color: "var(--status-high)",
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-hairline)",
+                  color: "var(--text-primary)",
                 }}
+              />
+
+              <button
+                type="submit"
+                data-testid="btn-ingest-critique"
+                disabled={!critiqueText.trim() || critiqueLoading}
+                className="btn-primary w-full h-9.5 px-4 rounded-xl text-[13.5px] font-semibold inline-flex items-center justify-center gap-2"
               >
-                <div className="font-semibold">{critiqueResult.summary}</div>
-                {critiqueResult.added.length > 0 && (
-                  <ul className="space-y-0.5 text-[12.5px]" style={{ color: "var(--text-primary)" }}>
-                    {critiqueResult.added.map((r) => (
-                      <li key={r.id}>+ Новое правило: {r.rule_text}</li>
-                    ))}
-                  </ul>
+                {critiqueLoading ? (
+                  <Loader2 size={14.5} strokeWidth={2} className="animate-spin" />
+                ) : (
+                  <Brain size={14.5} strokeWidth={1.9} />
                 )}
-                {critiqueResult.updated.length > 0 && (
-                  <ul className="space-y-0.5 text-[12.5px]" style={{ color: "var(--text-primary)" }}>
-                    {critiqueResult.updated.map((r) => (
-                      <li key={r.id}>Обновлено: {r.rule_text}</li>
-                    ))}
-                  </ul>
+                <span>{critiqueLoading ? "Запоминаю..." : "Запомнить правило"}</span>
+              </button>
+
+              {critiqueResult && (
+                <div
+                  className="rounded-xl border px-3 py-2 space-y-1 text-[12.5px]"
+                  style={{
+                    backgroundColor: "var(--status-high-bg)",
+                    borderColor: "var(--status-high-border)",
+                    color: "var(--status-high)",
+                  }}
+                >
+                  <div className="font-semibold">{critiqueResult.summary}</div>
+                  {critiqueResult.added.length > 0 && (
+                    <ul className="space-y-0.5 text-[12px]" style={{ color: "var(--text-primary)" }}>
+                      {critiqueResult.added.map((r) => (
+                        <li key={r.id}>+ {r.rule_text}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </form>
+
+            {/* Список уже активных правил из памяти ИИ с крестиком удаления */}
+            <div
+              className="pt-2.5 border-t flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden"
+              style={{ borderColor: "var(--border-hairline)" }}
+            >
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[12px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                  Активные правила в памяти ИИ ({learningRules.filter((r) => r.enabled).length})
+                </span>
+              </div>
+
+              <div
+                data-testid="inbox-active-rules-list"
+                className="flex-1 min-h-0 overflow-y-auto visible-scroll space-y-1.5 pr-0.5"
+              >
+                {learningRules.filter((r) => r.enabled).length === 0 ? (
+                  <div className="text-[12.5px] py-2" style={{ color: "var(--text-muted)" }}>
+                    Активных правил пока нет. Добавьте первое пожелание выше.
+                  </div>
+                ) : (
+                  learningRules
+                    .filter((r) => r.enabled)
+                    .map((rule) => (
+                      <div
+                        key={rule.id}
+                        data-active-rule-id={rule.id}
+                        className="rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 text-[12.5px] leading-snug"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        <span className="flex-1 min-w-0 break-words">
+                          {String(rule.rule_text || "").replace(/[\u2013\u2014]/g, "-")}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`btn-delete-active-rule-${rule.id}`}
+                          onClick={() => void onDeleteLearningRule(rule.id)}
+                          className="p-0.5 rounded opacity-60 hover:opacity-100 shrink-0 mt-0.5"
+                          style={{ color: "var(--text-muted)" }}
+                          title="Удалить правило"
+                          aria-label="Удалить правило"
+                        >
+                          <X size={13} strokeWidth={2.1} />
+                        </button>
+                      </div>
+                    ))
                 )}
               </div>
-            )}
-          </form>
+            </div>
+          </div>
         )}
 
         {/* Нижние крупные кнопки h-12 (48px) */}

@@ -298,15 +298,15 @@ def sanitize_ai_style_markers(text: str) -> str:
     if not cleaned:
         return ""
 
-    # 1. Заменяем длинные и средние тире (— / –) на естественную пунктуацию, не ломая пробелы
+    # 1. Заменяем длинные и средние тире (— / – / ― / −) на естественную пунктуацию, не ломая пробелы
     out_lines: list[str] = []
     for ln in cleaned.splitlines():
         # Маркер списка в начале строки: "— Проект" -> "- Проект"
-        ln = re.sub(r"^(\s*)[—–]\s+", r"\1- ", ln)
+        ln = re.sub(r"^(\s*)[—–―−]\s+", r"\1- ", ln)
         # Числовые диапазоны и интервалы: "2–3", "2023—2026", "90–120к" -> "2-3", "2023-2026", "90-120к"
-        ln = re.sub(r"(\d)\s*[—–]\s*(\d)", r"\1-\2", ln)
-        # Тире с пробелами внутри текста -> аккуратный короткий дефис " - "
-        ln = re.sub(r"\s*[—–]\s*", " - ", ln)
+        ln = re.sub(r"(\d)\s*[—–―−]\s*(\d)", r"\1-\2", ln)
+        # Тире с пробелами или без внутри текста -> аккуратный короткий дефис " - "
+        ln = re.sub(r"\s*[—–―−]\s*", " - ", ln)
         ln = re.sub(r"[ \t]{2,}", " ", ln).rstrip()
         out_lines.append(ln)
     cleaned = "\n".join(out_lines)
@@ -551,6 +551,373 @@ def _is_negated_commercial_claim(text: str, start: int, end: int) -> bool:
     return False
 
 
+def _preserve_first_cap(src: str, repl: str) -> str:
+    if src and repl and src[0].isupper():
+        return repl[0].upper() + repl[1:]
+    return repl
+
+
+# Пары глаголов/кратких форм 1-го лица (мужской род <-> женский род)
+_FIRST_PERSON_GENDER_PAIRS: tuple[tuple[str, str], ...] = (
+    ("готов", "готова"),
+    ("рад", "рада"),
+    ("сам", "сама"),
+    ("работал", "работала"),
+    ("занимался", "занималась"),
+    ("вёл", "вела"),
+    ("вел", "вела"),
+    ("разрабатывал", "разрабатывала"),
+    ("разработал", "разработала"),
+    ("запускал", "запускала"),
+    ("запустил", "запустила"),
+    ("настроил", "настроила"),
+    ("настраивал", "настраивала"),
+    ("собрал", "собрала"),
+    ("собирал", "собирала"),
+    ("смог", "смогла"),
+    ("изучил", "изучила"),
+    ("изучал", "изучала"),
+    ("выстроил", "выстроила"),
+    ("выстраивал", "выстраивала"),
+    ("внедрил", "внедрила"),
+    ("внедрял", "внедряла"),
+    ("автоматизировал", "автоматизировала"),
+    ("проверял", "проверяла"),
+    ("проверил", "проверила"),
+    ("отвечал", "отвечала"),
+    ("участвовал", "участвовала"),
+    ("руководил", "руководила"),
+    ("организовал", "организовала"),
+    ("подготовил", "подготовила"),
+    ("провёл", "провела"),
+    ("провел", "провела"),
+    ("писал", "писала"),
+    ("написал", "написала"),
+    ("делал", "делала"),
+    ("сделал", "сделала"),
+    ("решал", "решала"),
+    ("решил", "решила"),
+    ("помогал", "помогала"),
+    ("поддерживал", "поддерживала"),
+    ("сопровождал", "сопровождала"),
+    ("тестировал", "тестировала"),
+    ("анализировал", "анализировала"),
+    ("заметил", "заметила"),
+    ("обнаружил", "обнаружила"),
+    ("исправил", "исправила"),
+    ("довёл", "довела"),
+    ("довел", "довела"),
+    ("доводил", "доводила"),
+    ("разбирался", "разбиралась"),
+    ("сталкивался", "сталкивалась"),
+    ("подключался", "подключалась"),
+    ("учился", "училась"),
+    ("научился", "научилась"),
+    ("добился", "добилась"),
+    ("закрывал", "закрывала"),
+    ("закрыл", "закрыла"),
+    ("выполнял", "выполняла"),
+    ("выполнил", "выполнила"),
+    ("оптимизировал", "оптимизировала"),
+    ("перевёл", "перевела"),
+    ("перевел", "перевела"),
+    ("сократил", "сократила"),
+    ("увеличил", "увеличила"),
+    ("ускорил", "ускорила"),
+)
+
+_MALE_TO_FEMALE_MAP: dict[str, str] = {m: f for m, f in _FIRST_PERSON_GENDER_PAIRS}
+_FEMALE_TO_MALE_MAP: dict[str, str] = {
+    f: ("вёл" if f == "вела" else "провёл" if f == "провела" else "довёл" if f == "довела" else "перевёл" if f == "перевела" else m)
+    for m, f in _FIRST_PERSON_GENDER_PAIRS
+}
+
+_MALE_VERBS_ALT = "|".join(sorted((re.escape(k) for k in _MALE_TO_FEMALE_MAP), key=len, reverse=True))
+_FEMALE_VERBS_ALT = "|".join(sorted((re.escape(k) for k in _FEMALE_TO_MALE_MAP), key=len, reverse=True))
+
+_ADV_BRIDGE = (
+    r"(?:\s+(?:уже|также|лично|ранее|недавно|быстро|сразу|честно|активно|успешно|"
+    r"самостоятельно|регулярно|параллельно|дополнительно|тоже|не|бы|сам|сама)){0,2}"
+)
+
+# 1-е лицо с местоимением «я»: «я готов», «я уже работал», «я лично занималась», «я смог»
+_YA_MALE_RE = re.compile(
+    rf"(?P<prefix>\bя{_ADV_BRIDGE}\s+)(?P<word>{_MALE_VERBS_ALT})(?![а-яё])",
+    re.IGNORECASE,
+)
+_YA_FEMALE_RE = re.compile(
+    rf"(?P<prefix>\bя{_ADV_BRIDGE}\s+)(?P<word>{_FEMALE_VERBS_ALT})(?![а-яё])",
+    re.IGNORECASE,
+)
+
+# Безусловные конструкции автора письма без «я»: «буду рад(а)», «рад(а) буду», «готов(а) обсудить/подключиться/...»
+_BUDU_RAD_MALE_RE = re.compile(r"\b(?P<p1>буду\s+)(?P<word>рад)(?![а-яё])", re.IGNORECASE)
+_RAD_BUDU_MALE_RE = re.compile(r"\b(?P<word>рад)(?P<p2>\s+буду)\b", re.IGNORECASE)
+_BUDU_RADA_FEMALE_RE = re.compile(r"\b(?P<p1>буду\s+)(?P<word>рада)(?![а-яё])", re.IGNORECASE)
+_RADA_BUDU_FEMALE_RE = re.compile(r"\b(?P<word>рада)(?P<p2>\s+буду)\b", re.IGNORECASE)
+
+_GOTOV_ACTION_MALE_RE = re.compile(
+    r"(?P<lead>^|[.!?\n]\s*|,\s*)(?P<word>готов)(?P<tail>\s+(?:обсудить|подключиться|выполнить|показать|рассказать|ответить|выйти|приступить|погрузиться|пройти|пообщаться|созвониться|взяться)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_GOTOVA_ACTION_FEMALE_RE = re.compile(
+    r"(?P<lead>^|[.!?\n]\s*|,\s*)(?P<word>готова)(?P<tail>\s+(?:обсудить|подключиться|выполнить|показать|рассказать|ответить|выйти|приступить|погрузиться|пройти|пообщаться|созвониться|взяться)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+# Зачины предложений автора без существительного-подлежащего 3-го лица: «Ранее работал...», «Из похожего уже собирал...»
+_AUTHOR_LEAD_MALE_RE = re.compile(
+    rf"(?P<lead>(?:^|[.!?\n]\s*)(?:ранее|лично|самостоятельно|из\s+похожего(?:\s+уже)?|на\s+практике(?:\s+уже)?|на\s+прошлом\s+месте|в\s+прошлых\s+проектах){_ADV_BRIDGE}\s+)(?P<word>{_MALE_VERBS_ALT})(?![а-яё])",
+    re.IGNORECASE | re.MULTILINE,
+)
+_AUTHOR_LEAD_FEMALE_RE = re.compile(
+    rf"(?P<lead>(?:^|[.!?\n]\s*)(?:ранее|лично|самостоятельно|из\s+похожего(?:\s+уже)?|на\s+практике(?:\s+уже)?|на\s+прошлом\s+месте|в\s+прошлых\s+проектах){_ADV_BRIDGE}\s+)(?P<word>{_FEMALE_VERBS_ALT})(?![а-яё])",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+# Родовые маркеры для нейтрального режима (`gender_mode == "neutral"`)
+_NEUTRAL_VIOLATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bя\s+(?:уже\s+|также\s+)?готов(?:а)?\b", re.IGNORECASE),
+    re.compile(r"(?:^|[.!?\n]\s*|,\s*)готов(?:а)?\s+(?:подключиться|обсудить|выполнить|показать|рассказать|ответить|выйти|приступить)\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)\b", re.IGNORECASE),
+    re.compile(rf"\bя{_ADV_BRIDGE}\s+(?:{_MALE_VERBS_ALT}|{_FEMALE_VERBS_ALT})(?![а-яё])", re.IGNORECASE),
+)
+
+
+def _resolve_profile_gender_and_lang(profile: ProfileConfig | None) -> tuple[str, str]:
+    if profile is None:
+        return "auto", "ru"
+    gm = str(getattr(profile, "gender_mode", "auto") or "auto").strip().lower()
+    if gm not in ("female", "male", "neutral", "auto"):
+        gm = "auto"
+    tl = str(getattr(profile, "target_language", "") or getattr(profile, "language", "ru") or "ru").strip().lower()
+    lang = "en" if tl == "en" else "ru"
+    return gm, lang
+
+
+def detect_gender_mode_violations(letter: str, profile: ProfileConfig | None) -> list[str]:
+    """Проверяет черновик письма на нарушение выбранного грамматического рода (`female` / `male` / `neutral`)."""
+    if not letter or profile is None:
+        return []
+    gm, lang = _resolve_profile_gender_and_lang(profile)
+    if lang == "en" or gm == "auto":
+        return []
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _collect(snippet: str) -> None:
+        clean_s = re.sub(r"\s+", " ", snippet).strip(" ,.;:!?")
+        low = clean_s.lower()
+        if clean_s and low not in seen:
+            seen.add(low)
+            found.append(clean_s)
+
+    if gm == "female":
+        for pat in (_YA_MALE_RE, _BUDU_RAD_MALE_RE, _RAD_BUDU_MALE_RE, _GOTOV_ACTION_MALE_RE, _AUTHOR_LEAD_MALE_RE):
+            for m in pat.finditer(letter):
+                _collect(m.group(0))
+        if found:
+            return [
+                f"Нарушение женского грамматического рода (gender_mode='female'): найдены мужские формы 1-го лица ({', '.join(f'«{x}»' for x in found[:4])}) - перепиши строго в женском роде («работала», «готова», «буду рада»)"
+            ]
+
+    elif gm == "male":
+        for pat in (_YA_FEMALE_RE, _BUDU_RADA_FEMALE_RE, _RADA_BUDU_FEMALE_RE, _GOTOVA_ACTION_FEMALE_RE, _AUTHOR_LEAD_FEMALE_RE):
+            for m in pat.finditer(letter):
+                _collect(m.group(0))
+        if found:
+            return [
+                f"Нарушение мужского грамматического рода (gender_mode='male'): найдены женские формы 1-го лица ({', '.join(f'«{x}»' for x in found[:4])}) - перепиши строго в мужском роде («работал», «готов», «буду рад»)"
+            ]
+
+    elif gm == "neutral":
+        for pat in _NEUTRAL_VIOLATION_PATTERNS:
+            for m in pat.finditer(letter):
+                _collect(m.group(0))
+        if found:
+            return [
+                f"Нарушение нейтральной подачи (gender_mode='neutral'): найдены родовые формы 1-го лица ({', '.join(f'«{x}»' for x in found[:4])}) - используй безличные конструкции («могу подключиться», «с интересом обсужу», «есть опыт работы»)"
+            ]
+
+    return []
+
+
+def fix_gender_mode_in_letter(letter: str, profile: ProfileConfig | None) -> tuple[str, list[str]]:
+    """Детерминированно исправляет родовые маркеры 1-го лица в письме согласно `profile.gender_mode`."""
+    if not letter or profile is None:
+        return letter, []
+    gm, lang = _resolve_profile_gender_and_lang(profile)
+    if lang == "en" or gm == "auto":
+        return letter, []
+
+    text = letter
+    changes_count = 0
+
+    if gm == "female":
+        def _to_fem_word(w: str) -> str:
+            mapped = _MALE_TO_FEMALE_MAP.get(w.lower(), w)
+            return _preserve_first_cap(w, mapped)
+
+        def _sub_ya_m(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            pref = re.sub(r"\bсам\b", lambda sm: _preserve_first_cap(sm.group(0), "сама"), m.group("prefix"), flags=re.IGNORECASE)
+            return f"{pref}{_to_fem_word(m.group('word'))}"
+
+        def _sub_budu_rad(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('p1')}{_to_fem_word(m.group('word'))}"
+
+        def _sub_rad_budu(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{_to_fem_word(m.group('word'))}{m.group('p2')}"
+
+        def _sub_gotov_act(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('lead')}{_to_fem_word(m.group('word'))}{m.group('tail')}"
+
+        def _sub_lead_m(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('lead')}{_to_fem_word(m.group('word'))}"
+
+        text = _YA_MALE_RE.sub(_sub_ya_m, text)
+        text = _BUDU_RAD_MALE_RE.sub(_sub_budu_rad, text)
+        text = _RAD_BUDU_MALE_RE.sub(_sub_rad_budu, text)
+        text = _GOTOV_ACTION_MALE_RE.sub(_sub_gotov_act, text)
+        text = _AUTHOR_LEAD_MALE_RE.sub(_sub_lead_m, text)
+        if changes_count:
+            return text, ["Автоматически исправлен грамматический род 1-го лица на женский"]
+
+    elif gm == "male":
+        def _to_male_word(w: str) -> str:
+            mapped = _FEMALE_TO_MALE_MAP.get(w.lower(), w)
+            return _preserve_first_cap(w, mapped)
+
+        def _sub_ya_f(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            pref = re.sub(r"\bсама\b", lambda sm: _preserve_first_cap(sm.group(0), "сам"), m.group("prefix"), flags=re.IGNORECASE)
+            return f"{pref}{_to_male_word(m.group('word'))}"
+
+        def _sub_budu_rada(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('p1')}{_to_male_word(m.group('word'))}"
+
+        def _sub_rada_budu(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{_to_male_word(m.group('word'))}{m.group('p2')}"
+
+        def _sub_gotova_act(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('lead')}{_to_male_word(m.group('word'))}{m.group('tail')}"
+
+        def _sub_lead_f(m: re.Match[str]) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return f"{m.group('lead')}{_to_male_word(m.group('word'))}"
+
+        text = _YA_FEMALE_RE.sub(_sub_ya_f, text)
+        text = _BUDU_RADA_FEMALE_RE.sub(_sub_budu_rada, text)
+        text = _RADA_BUDU_FEMALE_RE.sub(_sub_rada_budu, text)
+        text = _GOTOVA_ACTION_FEMALE_RE.sub(_sub_gotova_act, text)
+        text = _AUTHOR_LEAD_FEMALE_RE.sub(_sub_lead_f, text)
+        if changes_count:
+            return text, ["Автоматически исправлен грамматический род 1-го лица на мужской"]
+
+    elif gm == "neutral":
+        def _mark(m: re.Match[str], repl: str) -> str:
+            nonlocal changes_count
+            changes_count += 1
+            return _preserve_first_cap(m.group(0).lstrip(), repl)
+
+        # «я готов(а) подключиться» -> «могу подключиться», «я готов(а) <инфинитив>» -> «могу <инфинитив>», иначе «могу подключиться»
+        text = re.sub(
+            r"\bя\s+(?:уже\s+|также\s+)?готов(?:а)?\s+подключиться\b",
+            lambda m: _mark(m, "могу подключиться"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bя\s+(?:уже\s+|также\s+)?готов(?:а)?(?=\s+[а-яё]+(?:ть|ться|ти)\b)",
+            lambda m: _mark(m, "могу"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bя\s+(?:уже\s+|также\s+)?готов(?:а)?\b",
+            lambda m: _mark(m, "могу подключиться"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"(?P<lead>^|[.!?\n]\s*|,\s*)(?P<tok>готов(?:а)?)(?P<tail>\s+(?:подключиться|обсудить|выполнить|показать|рассказать|ответить|выйти|приступить)\b)",
+            lambda m: (
+                f"{m.group('lead')}{_mark(m, 'могу') if False else ''}"
+            ) or f"{m.group('lead')}{_preserve_first_cap(m.group('tok'), 'могу')}{m.group('tail')}",
+            text,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        # Посчитаем срабатывания начального «Готов(а) <инфинитив>» корректно:
+        if text != letter:
+            changes_count = max(changes_count, 1)
+
+        # «буду рад(а) обсудить» -> «с интересом обсужу», «буду рад(а) пообщаться» -> «с интересом пообщаюсь», прочие -> «с интересом обсужу»
+        text = re.sub(
+            r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)\s+(?:обсудить|поговорить)\b",
+            lambda m: _mark(m, "с интересом обсужу"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)\s+пообщаться\b",
+            lambda m: _mark(m, "с интересом пообщаюсь"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)\s+ответить\b",
+            lambda m: _mark(m, "с интересом отвечу"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)(?=\s+[а-яё]+(?:ть|ться|ти)\b)",
+            lambda m: _mark(m, "могу"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\b(?:буду\s+рад(?:а)?|рад(?:а)?\s+буду)\b",
+            lambda m: _mark(m, "с интересом обсужу"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bя\s+(?:ранее\s+|уже\s+)?работал(?:а)?\s+с\b",
+            lambda m: _mark(m, "есть опыт работы с"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bя\s+(?:ранее\s+|уже\s+)?занимал(?:ся|ась)\b",
+            lambda m: _mark(m, "есть практический опыт в"),
+            text,
+            flags=re.IGNORECASE,
+        )
+        if changes_count or text != letter:
+            return text, ["Автоматически заменены родовые формы на нейтральные конструкции"]
+
+    return text, []
+
+
 def detect_cover_letter_violations(
     letter: str,
     *,
@@ -640,6 +1007,10 @@ def detect_cover_letter_violations(
     # Проверка завышения уровня языка сверх profile.languages
     for lang_viol in detect_language_overclaims(text, profile):
         _add(lang_viol)
+
+    # Проверка соблюдения выбранного грамматического рода (gender_mode: female / male / neutral)
+    for gender_viol in detect_gender_mode_violations(text, profile):
+        _add(gender_viol)
 
     # Проверка обязательного email, если вакансия просит указать почту
     if profile is not None and vacancy_asks_for_email(vacancy_description, apply_checklist):
@@ -741,11 +1112,11 @@ def validate_and_fix_cover_letter(
             return found
         replacement = valid_prof_email or "[УКАЗАТЬ_EMAIL]"
         if not is_valid_ascii:
-            _warn(f"Исправлен некорректный (не-ASCII/кириллический) email «{found}» → «{replacement}»")
+            _warn(f"Исправлен некорректный (не-ASCII/кириллический) email «{found}» -> «{replacement}»")
         elif not valid_prof_email:
-            _warn(f"Удалён выдуманный email «{found}» (в профиле email не задан — вставлена заглушка [УКАЗАТЬ_EMAIL])")
+            _warn(f"Удалён выдуманный email «{found}» (в профиле email не задан - вставлена заглушка [УКАЗАТЬ_EMAIL])")
         else:
-            _warn(f"Заменён неверный email «{found}» → «{replacement}»")
+            _warn(f"Заменён неверный email «{found}» -> «{replacement}»")
         return replacement
 
     text = _ANY_EMAIL_RE.sub(_replace_email, text)
@@ -759,7 +1130,7 @@ def validate_and_fix_cover_letter(
                 text = f"{text}\n\nEmail для связи: {valid_prof_email}"
             else:
                 text = f"{text}\n\nEmail для связи: [УКАЗАТЬ_EMAIL]"
-                _warn("Вакансия просит указать email, но в профиле он не заполнен — добавлена заглушка [УКАЗАТЬ_EMAIL]")
+                _warn("Вакансия просит указать email, но в профиле он не заполнен - добавлена заглушка [УКАЗАТЬ_EMAIL]")
 
     # 1.1. Удаление непрошеного телефона / WhatsApp (если работодатель его не просил)
     if not vacancy_asks_for_phone(vacancy_description, apply_checklist):
@@ -826,10 +1197,15 @@ def validate_and_fix_cover_letter(
             text, removed = _strip_banned_project_mentions(text, leaked)
             if removed:
                 _warn(
-                    f"Удалено упоминание запрещённого проекта ({', '.join(removed)}) — проверь связность текста перед отправкой"
+                    f"Удалено упоминание запрещённого проекта ({', '.join(removed)}) - проверь связность текста перед отправкой"
                 )
         else:
             _warn(f"В письме упомянут запрещённый проект из бан-листа: {', '.join(leaked)}")
+
+    # 2.5. Детерминированное исправление нарушений грамматического рода (female / male / neutral)
+    text, gender_notes = fix_gender_mode_in_letter(text, profile)
+    for g_note in gender_notes:
+        _warn(g_note)
 
     # 3. Проверка завышения уровня языка сверх profile.languages
     for lang_w in detect_language_overclaims(text, profile):
@@ -1015,9 +1391,26 @@ def _build_editor_prompts(
         else ""
     )
 
+    gm, eff_lang = _resolve_profile_gender_and_lang(profile)
+    lang_editor_line = (
+        "Ты - строгий редактор-корректор сопроводительных писем на деловом английском языке (business English).\n"
+        if eff_lang == "en"
+        else "Ты - строгий редактор-корректор сопроводительных писем на русском языке.\n"
+    )
+    if eff_lang == "en":
+        gender_editor_rule = "   - Пиши на естественном деловом английском без канцелярита и длинных тире.\n"
+    elif gm == "female":
+        gender_editor_rule = "   - СТРОГО соблюдай ЖЕНСКИЙ грамматический род 1-го лица («работала», «готова», «вела», «собирала», «буду рада»).\n"
+    elif gm == "male":
+        gender_editor_rule = "   - СТРОГО соблюдай МУЖСКОЙ грамматический род 1-го лица («работал», «готов», «вёл», «собирал», «буду рад»).\n"
+    elif gm == "neutral":
+        gender_editor_rule = "   - СТРОГО соблюдай НЕЙТРАЛЬНУЮ/БЕЗЛИЧНУЮ подачу без родовых окончаний («есть опыт работы», «могу подключиться», «с интересом обсужу»).\n"
+    else:
+        gender_editor_rule = ""
+
     system_prompt = (
-        "Ты — строгий редактор-корректор сопроводительных писем на русском языке.\n"
-        "Твоя единственная задача — вычистить черновик письма от всех найденных нарушений честности, пафоса, запрещённых проектов, выдуманных контактов, жаргона и опечаток.\n\n"
+        f"{lang_editor_line}"
+        "Твоя единственная задача - вычистить черновик письма от всех найденных нарушений честности, рода, пафоса, запрещённых проектов, выдуманных контактов, жаргона и опечаток.\n\n"
         "Верни СТРОГО валидный JSON-объект:\n"
         "{\n"
         '  "cover_letter": "исправленный живой и честный текст письма с абзацами \\\\n\\\\n",\n'
@@ -1025,6 +1418,7 @@ def _build_editor_prompts(
         "}\n\n"
         "ЖЁСТКИЕ ПРАВИЛА ПРАВКИ:\n"
         "1. Убери КАЖДОЕ нарушение из переданного списка. Ни одного запрещённого слова, роли или проекта из бан-листа остаться не должно.\n"
+        f"{gender_editor_rule}"
         "2. КОНТАКТЫ И ЯЗЫКИ: используй ТОЛЬКО точный email, Telegram, WhatsApp и портфолио из профиля. "
         "ЗАПРЕЩЕНО выдумывать email или оставлять кириллицу в email. Если email в профиле пуст, а вакансия просит почту — ставь строго [УКАЗАТЬ_EMAIL]. "
         "ЗАПРЕЩЕНО приписывать свободный уровень языка сверх profile.languages.\n"

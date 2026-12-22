@@ -1,4 +1,4 @@
-"""Точка входа CLI для Отклик (Otklik) v4.0.0.
+"""Точка входа CLI для Отклик (Otklik) v4.2.0.
 
 Примеры запуска:
   python main.py --gui                                 # Простое GUI-окно настройки, правки и запуска
@@ -131,7 +131,7 @@ def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: P
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Отклик (Otklik) v4.0.0 - Ищет подходящие вакансии. Пишет честные отклики."
+        description="Отклик (Otklik) v4.2.0 - Ищет подходящие вакансии. Пишет честные отклики."
     )
     parser.add_argument("--gui", action="store_true", help="Открыть GUI-окно настройки, редактирования и запуска")
     parser.add_argument("--setup", action="store_true", help="Консольный мастер быстрой настройки")
@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     run_mode = "scheduled" if (args.scheduled or _is_headless_pythonw()) else "manual"
-    run_pipeline(
+    summary_report = run_pipeline(
         settings,
         profile_filter=args.profile,
         dry_run=args.dry_run,
@@ -229,6 +229,37 @@ def main(argv: list[str] | None = None) -> int:
         retry_errors_only=args.retry_errors,
         run_mode=run_mode,
     )
+    if not args.dry_run and isinstance(summary_report, dict):
+        try:
+            from desktop.notifications import notify_collection_finished
+
+            prof_summaries = summary_report.get("profiles") or {}
+            new_matches = sum(
+                int(rep.get("matched") or 0)
+                for rep in prof_summaries.values()
+                if isinstance(rep, dict)
+            )
+            active_prof = next(
+                (
+                    p
+                    for p in settings.config.profiles
+                    if (args.profile and p.id == args.profile) or (not args.profile and p.enabled)
+                ),
+                settings.config.profiles[0] if settings.config.profiles else None,
+            )
+            want_desktop = bool(
+                getattr(active_prof, "notify_desktop", getattr(settings.config, "notify_desktop", True))
+            )
+            want_sound = bool(
+                getattr(active_prof, "notify_sound", getattr(settings.config, "notify_sound", False))
+            )
+            notify_collection_finished(
+                new_matches_count=new_matches,
+                notify_desktop=want_desktop,
+                play_sound=want_sound,
+            )
+        except Exception:
+            pass
     return 0
 
 

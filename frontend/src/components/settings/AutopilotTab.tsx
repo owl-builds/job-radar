@@ -19,6 +19,7 @@ import type {
   TgPollerStatus,
 } from "../../api/types";
 import { extractTimeHHMM } from "../../utils/vacancy";
+import { RejectedVacanciesModal } from "./RejectedVacanciesModal";
 
 interface AutopilotTabProps {
   form: GuiFormState;
@@ -29,6 +30,7 @@ interface AutopilotTabProps {
   onChangeForm: (next: GuiFormState) => void;
   onSaveForm: (next?: GuiFormState) => Promise<void>;
   onRunPipeline: () => Promise<void>;
+  onVacancyRestored?: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -45,28 +47,44 @@ const SOURCE_BADGE: Record<string, { abbr: string; bg: string; fg: string; title
   remoteok: { abbr: "RO", bg: "#EA580C", fg: "#FFFFFF", title: "RemoteOK (EN)" },
 };
 
-function getNaturalSourceStatus(row: SourceHealthItem): {
+function getHonestSourceStatus(row: SourceHealthItem): {
   label: string;
   tone: "green" | "amber" | "red" | "gray";
 } {
   if (!row.enabled) {
     return { label: "Выключена", tone: "gray" };
   }
+
+  const code = String(row.health_code || "").trim().toLowerCase();
+  if (code === "matched") {
+    return { label: row.health_label || "Есть совпадения", tone: "green" };
+  }
+  if (code === "no_matches") {
+    return { label: row.health_label || "Нет подходящих", tone: "amber" };
+  }
+  if (code === "empty_ok") {
+    return { label: row.health_label || "0 по запросу", tone: "gray" };
+  }
+  if (code === "error") {
+    return { label: row.health_label || "Ошибка сбора", tone: "red" };
+  }
+  if (code === "disabled") {
+    return { label: row.health_label || "Выключена", tone: "gray" };
+  }
+
+  // Fallback по collected / matched / last_error при старом формате ответа
   if (row.last_error) {
-    return { label: "Ошибка доступа", tone: "red" };
+    return { label: "Ошибка сбора", tone: "red" };
   }
   const collected = row.collected ?? 0;
   const matched = row.matched ?? 0;
-  if (row.runs > 0 && (row.total_errors ?? 0) > 0 && row.last_fetched === 0) {
-    return { label: "Нестабильно", tone: "amber" };
+  if (matched > 0) {
+    return { label: "Есть совпадения", tone: "green" };
   }
-  if (row.runs > 0 && matched === 0 && (collected > 0 || row.total_fetched > 0)) {
-    return { label: "Мало вакансий", tone: "amber" };
+  if (collected > 0 || row.total_fetched > 0) {
+    return { label: "Нет подходящих", tone: "amber" };
   }
-  if (row.runs > 0) {
-    return { label: "Работает", tone: "green" };
-  }
-  return { label: "Нестабильно", tone: "amber" };
+  return { label: "0 по запросу", tone: "gray" };
 }
 
 export const AutopilotTab: React.FC<AutopilotTabProps> = ({
@@ -78,6 +96,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
   onChangeForm,
   onSaveForm,
   onRunPipeline,
+  onVacancyRestored,
   onNotify,
 }) => {
   const [scheduler, setScheduler] = useState<SchedulerInfo | null>(null);
@@ -92,6 +111,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
 
   const [logs, setLogs] = useState<string[]>([]);
   const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [rejectionsModal, setRejectionsModal] = useState<{ source?: string; label?: string } | null>(null);
 
   const tgPollRef = useRef<number | null>(null);
 
@@ -498,7 +518,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
           {orderedSources.map((row) => {
             const isEnabled = Boolean(form.enabled_sources?.[row.source] ?? row.enabled);
             const effectiveRow = { ...row, enabled: isEnabled };
-            const status = getNaturalSourceStatus(effectiveRow);
+            const status = getHonestSourceStatus(effectiveRow);
             const badge = SOURCE_BADGE[row.source] || {
               abbr: row.label.slice(0, 2).toUpperCase(),
               bg: "#64748B",
@@ -533,13 +553,16 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
 
             const collected = row.collected ?? 0;
             const matched = row.matched ?? 0;
-            const applied = row.applied ?? 0;
+            const rejectedCount =
+              typeof row.rejected_count === "number"
+                ? row.rejected_count
+                : Math.max(0, collected - matched);
 
             return (
               <div
                 key={row.source}
                 data-source-row={row.source}
-                className="px-5 py-2.5 grid grid-cols-[minmax(0,1.25fr)_52px_138px_minmax(0,1.25fr)] items-center gap-3"
+                className="px-5 py-2.5 grid grid-cols-[minmax(0,1.1fr)_48px_142px_minmax(0,1.55fr)] items-center gap-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
@@ -555,7 +578,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
                   <div className="text-[13.5px] font-medium truncate" style={{ color: "var(--text-primary)" }}>
                     {badge.title}
                     {row.source === "telegram" && tgPreview ? (
-                      <span className="text-[12.5px] font-normal ml-1.5" style={{ color: "var(--text-muted)" }}>
+                      <span className="text-[12px] font-normal ml-1.5" style={{ color: "var(--text-muted)" }}>
                         ({tgPreview}
                         {(form.telegram_channels?.length ?? 0) > 2 ? " и др." : ""})
                       </span>
@@ -587,13 +610,13 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
                     style={{ backgroundColor: statusColors.bg, color: statusColors.color }}
                     title={row.last_error || undefined}
                   >
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: statusColors.dot }} />
+                    <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: statusColors.dot }} />
                     <span>{status.label}</span>
                   </span>
                 </div>
 
                 <div
-                  className="text-[13px] tabular-nums flex items-center justify-end gap-x-2 whitespace-nowrap"
+                  className="text-[12.5px] tabular-nums flex items-center justify-end gap-x-2 whitespace-nowrap"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <span>
@@ -603,10 +626,24 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
                   <span>
                     Подходящих: <strong style={{ color: "var(--text-primary)" }}>{matched}</strong>
                   </span>
-                  <span style={{ color: "var(--text-muted)" }}>·</span>
-                  <span>
-                    Откликов: <strong style={{ color: "var(--text-primary)" }}>{applied}</strong>
-                  </span>
+                  {rejectedCount > 0 && (
+                    <>
+                      <span style={{ color: "var(--text-muted)" }}>·</span>
+                      <button
+                        type="button"
+                        data-testid={`btn-source-rejections-${row.source}`}
+                        onClick={() => setRejectionsModal({ source: row.source, label: badge.title })}
+                        className="h-6.5 px-2 rounded-lg border text-[11.5px] font-semibold transition-colors hover:opacity-90"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          borderColor: "var(--accent-soft-border)",
+                          color: "var(--accent-soft-text)",
+                        }}
+                      >
+                        Почему отсеялись ({rejectedCount})
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -614,17 +651,32 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
         </div>
       </section>
 
+      {/* Модалка «Почему отсеялись» */}
+      {rejectionsModal && (
+        <RejectedVacanciesModal
+          source={rejectionsModal.source}
+          sourceLabel={rejectionsModal.label}
+          profileId={form.profile_id}
+          onRestored={async () => {
+            if (onVacancyRestored) await onVacancyRestored();
+          }}
+          onClose={() => setRejectionsModal(null)}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* Модалка настройки Telegram-каналов */}
       {channelsModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setChannelsModalOpen(false);
           }}
         >
           <div
             className="w-full max-w-[640px] max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+            style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-strong)" }}
           >
             <div
               className="px-6 py-4 border-b flex items-center justify-between gap-3 shrink-0"
@@ -718,14 +770,15 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
       {/* Модалка живого лога сбора */}
       {logsModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setLogsModalOpen(false);
           }}
         >
           <div
             className="w-full max-w-[720px] max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+            style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-strong)" }}
           >
             <div
               className="px-6 py-4 border-b flex items-center justify-between gap-3 shrink-0"

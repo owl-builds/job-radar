@@ -28,6 +28,7 @@ from job_radar.normalization import (
     detect_empty_or_spam_vacancy,
     detect_fake_remote,
     detect_freelance_and_salary_clickbait,
+    sanitize_user_scoring_text,
 )
 from job_radar.sources.base import Vacancy
 
@@ -180,7 +181,7 @@ def detect_language_gap_penalty(
             return 0, ""
         if has_prof_langs and (prof_en_lvl < 4 or prof_non_fluent):
             eff = max(15, min(20, int(model_penalty or 15)))
-            return eff, "Обязательный английский B2+ выше уровня profile.languages"
+            return eff, "Обязательный английский B2+ выше уровня, указанного в профиле"
         if model_penalty > 0:
             return max(15, min(20, int(model_penalty))), "Обязательное языковое требование выше уровня профиля"
 
@@ -190,7 +191,7 @@ def detect_language_gap_penalty(
         for lang_tok in ("немецк", "german", "французск", "french", "испанск", "spanish", "китайск", "chinese"):
             if lang_tok in desc.lower() and lang_tok not in prof_langs_low:
                 eff = max(15, min(20, int(model_penalty or 15)))
-                return eff, "Обязательное требование иностранного языка, отсутствующего в profile.languages"
+                return eff, "Обязательное требование иностранного языка, не указанного в профиле"
 
     return 0, ""
 
@@ -360,11 +361,11 @@ def is_outcome_match(
 
 
 def _append_note(existing: str, addition: str, *, max_len: int) -> str:
-    add = addition.strip()
+    add = sanitize_user_scoring_text(addition)
     if not add:
         return existing
-    cur = existing.strip()
-    if not cur or cur == "—":
+    cur = sanitize_user_scoring_text(existing)
+    if not cur or cur in ("—", "–", "-"):
         return add[:max_len]
     if add.lower() in cur.lower():
         return cur[:max_len]
@@ -510,7 +511,7 @@ class TwoPhaseScorer:
                     status="scored",
                     score=50,
                     summary="AI отключён (режим --no-ai или не задан API-ключ LLM).",
-                    pros="—",
+                    pros="-",
                     cons="Для оценки укажите ключ провайдера в .env.",
                 )
                 for vac in items
@@ -627,10 +628,10 @@ class TwoPhaseScorer:
                     vacancy=vac,
                     status="scored",
                     score=max(0, min(100, int(scored.score))),
-                    summary=scored.summary.strip()[:400],
-                    pros=scored.pros.strip()[:250],
-                    cons=scored.cons.strip()[:250],
-                    red_flags=scored.red_flags.strip()[:220],
+                    summary=sanitize_user_scoring_text(scored.summary)[:400],
+                    pros=sanitize_user_scoring_text(scored.pros)[:250],
+                    cons=sanitize_user_scoring_text(scored.cons)[:250],
+                    red_flags=sanitize_user_scoring_text(scored.red_flags)[:220],
                     llm_model=model_tag,
                 )
                 apply_universal_core_guards(item_out, self.profile, audit_dict=None)
@@ -740,13 +741,21 @@ class TwoPhaseScorer:
             )
             role_pen = int(parsed.non_target_role_penalty or 0)
             if lang_pen > 0 and lang_reason:
+                clean_lang_reason = sanitize_user_scoring_text(lang_reason)
+                lang_note = f"{clean_lang_reason} (процент совпадения снижен)"
                 if not any("язык" in rf.lower() or "английск" in rf.lower() or "english" in rf.lower() for rf in audit_dict["red_flags"]):
-                    audit_dict["red_flags"].append(f"{lang_reason} (штраф -{lang_pen})")
-                outcome.red_flags = _append_note(outcome.red_flags, f"{lang_reason} (-{lang_pen})", max_len=320)
-                outcome.cons = _append_note(outcome.cons, lang_reason, max_len=320)
+                    audit_dict["red_flags"].append(lang_note)
+                outcome.red_flags = _append_note(outcome.red_flags, lang_note, max_len=320)
+                outcome.cons = _append_note(outcome.cons, clean_lang_reason, max_len=320)
             if role_pen > 0:
-                role_note = f"Смежная нецелевая роль без прямой сборки (штраф -{role_pen})"
-                if not any("нецелев" in rf.lower() or "аналитик" in rf.lower() or "qa" in rf.lower() for rf in audit_dict["red_flags"]):
+                role_note = "Смежная роль: вакансия заметно отличается от вашего основного профиля, поэтому процент совпадения снижен"
+                if not any(
+                    "нецелев" in rf.lower()
+                    or "смежная роль" in rf.lower()
+                    or "аналитик" in rf.lower()
+                    or "qa" in rf.lower()
+                    for rf in audit_dict["red_flags"]
+                ):
                     audit_dict["red_flags"].append(role_note)
                 outcome.red_flags = _append_note(outcome.red_flags, role_note, max_len=320)
             audit_dict["language_gap_penalty"] = lang_pen

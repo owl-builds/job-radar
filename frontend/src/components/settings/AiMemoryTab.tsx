@@ -226,7 +226,11 @@ export const AiMemoryTab: React.FC<AiMemoryTabProps> = ({
     const comp = newBlacklistCompany.trim();
     if (!comp) return;
     try {
-      const res = await api.blacklistCompany({ profile_id: profileId, company: comp });
+      const res = await api.updateCompanyBlacklistV4({
+        action: "add",
+        company: comp,
+        profile_id: profileId,
+      });
       onBlacklistChanged(res.company_blacklist || []);
       setNewBlacklistCompany("");
       onNotify(`Компания «${comp}» добавлена в чёрный список`, "success");
@@ -237,7 +241,11 @@ export const AiMemoryTab: React.FC<AiMemoryTabProps> = ({
 
   const handleRemoveBlacklist = async (comp: string) => {
     try {
-      const res = await api.unblacklistCompany({ profile_id: profileId, company: comp });
+      const res = await api.updateCompanyBlacklistV4({
+        action: "remove",
+        company: comp,
+        profile_id: profileId,
+      });
       onBlacklistChanged(res.company_blacklist || []);
       onNotify(`Компания «${comp}» удалена из чёрного списка`, "info");
     } catch (err) {
@@ -651,7 +659,8 @@ export const AiMemoryTab: React.FC<AiMemoryTabProps> = ({
       {/* Модалка вставки подробного разбора ошибок */}
       {critiqueModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setCritiqueModalOpen(false);
           }}
@@ -659,7 +668,7 @@ export const AiMemoryTab: React.FC<AiMemoryTabProps> = ({
           <form
             onSubmit={handleSubmitCritique}
             className="w-full max-w-[640px] max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+            style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-strong)" }}
           >
             <div
               className="px-6 py-4 border-b flex items-center justify-between gap-3 shrink-0"
@@ -738,14 +747,15 @@ export const AiMemoryTab: React.FC<AiMemoryTabProps> = ({
       {/* Модалка просмотра полного текста образца письма */}
       {viewingExample && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setViewingExample(null);
           }}
         >
           <div
             className="w-full max-w-[640px] max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+            style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-strong)" }}
           >
             <div
               className="px-6 py-4 border-b flex items-start justify-between gap-3 shrink-0"

@@ -30,6 +30,7 @@ interface SettingsViewProps {
   onToggleProfile: (profileId: string, enabled: boolean) => Promise<void>;
   onOpenOnboarding: () => void;
   onOpenResumeRecommendations: () => void;
+  onOpenResumeFromScratch: () => void;
   onRulesChanged: (rules: LearningRule[]) => void;
   onExamplesChanged: (examples: LetterExample[]) => void;
   onBlacklistChanged: (bl: string[]) => void;
@@ -56,6 +57,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleProfile,
   onOpenOnboarding,
   onOpenResumeRecommendations,
+  onOpenResumeFromScratch,
   onRulesChanged,
   onExamplesChanged,
   onBlacklistChanged,
@@ -380,8 +382,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </header>
 
       {/* Единая спокойная центрированная рабочая колонка (920px-960px) для всех 4 вкладок */}
-      <main className="px-8 py-4.5 flex-1">
-        <div className="max-w-[920px] xl:max-w-[960px] mx-auto w-full pb-4">
+      <main className="px-8 py-3.5 flex-1">
+        <div className="max-w-[920px] xl:max-w-[960px] mx-auto w-full pb-2">
           {tab === "profile" && (
             <ResumeProfileTab
               form={form}
@@ -390,6 +392,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onToggleProfile={onToggleProfile}
               onReloadAll={onReloadAll}
               onOpenResumeRecommendations={onOpenResumeRecommendations}
+              onOpenResumeFromScratch={onOpenResumeFromScratch}
+              onBlacklistChanged={onBlacklistChanged}
               onNotify={onNotify}
             />
           )}
@@ -422,6 +426,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChangeForm={onChangeForm}
               onSaveForm={handleSaveVoid}
               onRunPipeline={onRunPipeline}
+              onVacancyRestored={onReloadAll}
               onNotify={onNotify}
             />
           )}

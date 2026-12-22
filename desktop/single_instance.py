@@ -21,6 +21,8 @@ _ERROR_ACCESS_DENIED = 5
 _ERROR_ALREADY_EXISTS = 183
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
+_SMTO_ABORTIFHUNG = 0x0002
+IPC_SHOW_WINDOW_MSG = 0x8002
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,64 @@ def get_mutex_name(base_dir: Path) -> str:
     norm = os.path.normcase(str(Path(base_dir).resolve()))
     digest = hashlib.sha256(norm.encode("utf-8", errors="ignore")).hexdigest()[:12]
     return f"Local\\OtklikApp_{digest}"
+
+
+def get_ipc_window_name(base_dir: Path) -> str:
+    """Строит стабильное имя скрытого Win32-окна для пробуждения уже запущенного экземпляра."""
+    norm = os.path.normcase(str(Path(base_dir).resolve()))
+    digest = hashlib.sha256(norm.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"OtklikIPC_{digest}"
+
+
+def notify_existing_instance_show(
+    base_dir: Path,
+    *,
+    message_id: int = IPC_SHOW_WINDOW_MSG,
+    timeout_ms: int = 1500,
+    platform_name: str | None = None,
+) -> bool:
+    """Отправляет Win32-сигнал уже работающему экземпляру, чтобы мгновенно поднять его окно."""
+    eff_platform = platform_name if platform_name is not None else sys.platform
+    if eff_platform != "win32":
+        return False
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+
+        dword_ptr_t = ctypes.c_size_t
+        user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(dword_ptr_t),
+        ]
+        user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+        hwnd = user32.FindWindowW(None, get_ipc_window_name(base_dir))
+        if not hwnd:
+            return False
+
+        result = dword_ptr_t(0)
+        ok = user32.SendMessageTimeoutW(
+            hwnd,
+            int(message_id),
+            0,
+            0,
+            _SMTO_ABORTIFHUNG,
+            max(100, int(timeout_ms)),
+            ctypes.byref(result),
+        )
+        return bool(ok and result.value == 1)
+    except Exception:
+        return False
 
 
 def _open_no_proxy(url: str, timeout: float) -> tuple[int, bytes]:

@@ -1,4 +1,4 @@
-"""Бесконсольный лаунчер настольного приложения Отклик v4.0."""
+"""Бесконсольный лаунчер настольного приложения Отклик v4.2."""
 
 from __future__ import annotations
 
@@ -209,10 +209,15 @@ def cmd_stop(base_dir: Path, *, wait_timeout: float = 5.0) -> int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Отклик v4.0 Desktop Launcher")
+    parser = argparse.ArgumentParser(description="Отклик v4.2 Desktop Launcher")
     parser.add_argument("--minimized", action="store_true", help="Запустить тихо только в трее")
     parser.add_argument("--background", action="store_true", help="Синоним --minimized")
     parser.add_argument("--browser", action="store_true", help="Открыть в обычной вкладке браузера")
+    parser.add_argument(
+        "--no-native",
+        action="store_true",
+        help="Отключить нативное окно pywebview и использовать очищенный Edge/браузер",
+    )
     parser.add_argument("--status", action="store_true", help="Показать JSON-статус процесса")
     parser.add_argument("--stop", action="store_true", help="Остановить запущенный экземпляр")
     parser.add_argument("--headless", action="store_true", help="Режим без системного трея")
@@ -258,6 +263,7 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
             minimized=bool(args.minimized or args.background),
             prefer_tab=bool(args.browser),
             headless_no_tray=bool(args.headless),
+            use_native_window=not bool(args.no_native),
         )
     finally:
         if log_fh is not None:

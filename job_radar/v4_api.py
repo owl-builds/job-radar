@@ -25,6 +25,8 @@ from job_radar.db import VacancyDB
 from job_radar.keys_bundle import KeysBundleError, export_bundle, import_bundle, preview_bundle
 from job_radar.llm.router import LLMRouter
 from job_radar.normalization import is_real_company, make_fingerprint, normalize_company, normalize_title
+from job_radar.v42_filters_api import handle_v42_filters_get, handle_v42_filters_post
+from job_radar.v42_resume_api import handle_v42_resume_post
 
 logger = logging.getLogger(__name__)
 
@@ -1125,6 +1127,15 @@ def handle_v4_get(
             logger.exception("Ошибка GET /api/v4/duplicates")
             return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
 
+    v42_get = handle_v42_filters_get(
+        raw_url_path,
+        base_dir=base_dir,
+        resolve_db_fn=resolve_db_fn,
+        resolve_profile_router_fn=resolve_profile_router_fn,
+    )
+    if v42_get is not None:
+        return v42_get
+
     return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
 
 
@@ -1376,5 +1387,28 @@ def handle_v4_post(
         except Exception as exc:
             logger.exception("Ошибка POST /api/v4/interview-prep")
             return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
+
+    if path.startswith("/api/v4/resume-studio/"):
+        studio_res = handle_v42_resume_post(
+            raw_url_path,
+            safe_body,
+            base_dir=base_dir,
+            resolve_db_fn=resolve_db_fn,
+            resolve_profile_router_fn=resolve_profile_router_fn,
+            append_log=append_log,
+        )
+        if studio_res is not None:
+            return studio_res
+
+    v42_post = handle_v42_filters_post(
+        raw_url_path,
+        safe_body,
+        base_dir=base_dir,
+        resolve_db_fn=resolve_db_fn,
+        resolve_profile_router_fn=resolve_profile_router_fn,
+        append_log=append_log,
+    )
+    if v42_post is not None:
+        return v42_post
 
     return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)

@@ -441,4 +441,4 @@ def test_rescore_borderline_filters_sources_statuses_and_promotes_with_phase2(tm
     web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
     bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
     assert "Переоценка спорных (35-64%)" in bundle_js
-    assert "Скрыть все вакансии этой компании (в ЧС)" in bundle_js
+    assert "Скрыть компанию навсегда" in bundle_js

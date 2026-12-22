@@ -19,12 +19,20 @@ from typing import Any
 from dotenv import dotenv_values
 
 from desktop.autostart import is_autostart_enabled, set_autostart_enabled
-from desktop.browser_window import open_app_window
+from desktop.browser_window import (
+    NativeWebViewController,
+    open_app_window,
+    select_window_backend,
+)
 from desktop.icon_gen import generate_otklik_icon
+from desktop.notifications import register_tray_notifier, unregister_tray_notifier
 from desktop.single_instance import (
+    IPC_SHOW_WINDOW_MSG,
     RuntimeInfo,
     SingleInstanceGuard,
     cleanup_stale_runtime,
+    get_ipc_window_name,
+    notify_existing_instance_show,
     remove_runtime_info,
     write_runtime_info,
 )
@@ -49,10 +57,12 @@ _WM_CLOSE = 0x0010
 _WM_QUERYENDSESSION = 0x0011
 _WM_ENDSESSION = 0x0016
 _WM_CONTEXTMENU = 0x007B
+_WM_LBUTTONUP = 0x0202
 _WM_LBUTTONDBLCLK = 0x0203
 _WM_RBUTTONUP = 0x0205
 _WM_APP = 0x8000
 _WM_APP_SHUTDOWN = _WM_APP + 1
+_WM_APP_SHOW_WINDOW = IPC_SHOW_WINDOW_MSG
 _WM_APP_TRAY = _WM_APP + 10
 
 _NIM_ADD = 0x00000000
@@ -64,6 +74,7 @@ _NIF_ICON = 0x00000002
 _NIF_TIP = 0x00000004
 _NIF_INFO = 0x00000010
 _NIIF_INFO = 0x00000001
+_NIIF_NOSOUND = 0x00000010
 
 _IMAGE_ICON = 1
 _LR_LOADFROMFILE = 0x0010
@@ -418,6 +429,7 @@ class DesktopTrayApp:
         minimized: bool = False,
         prefer_tab: bool = False,
         headless_no_tray: bool = False,
+        use_native_window: bool = True,
         open_window_fn: Callable[..., Any] | None = None,
         open_folder_fn: Callable[[Path], bool] | None = None,
         http_json_fn: Callable[..., tuple[int, dict[str, Any]]] | None = None,
@@ -434,7 +446,9 @@ class DesktopTrayApp:
         self.minimized = bool(minimized)
         self.prefer_tab = bool(prefer_tab)
         self.headless_no_tray = bool(headless_no_tray)
+        self.use_native_window = bool(use_native_window)
 
+        self._custom_open_window_fn = open_window_fn
         self._open_window_fn = open_window_fn if open_window_fn is not None else open_app_window
         self._open_folder_fn = open_folder_fn if open_folder_fn is not None else _open_data_folder
         self._http_json_fn = http_json_fn if http_json_fn is not None else _http_json_no_proxy
@@ -452,10 +466,26 @@ class DesktopTrayApp:
         self._wndproc: Any = None
         self._win32: dict[str, Any] | None = None
         self._class_name = f"OtklikTrayWindow_{os.getpid()}_{id(self)}"
+        self._ipc_window_name = get_ipc_window_name(self.base_dir)
         self._wm_taskbar_created = 0
         self._icon_added = False
         self._server_thread: threading.Thread | None = None
+        self._tray_thread: threading.Thread | None = None
+        self._tray_thread_id: int | None = None
+        self._native_controller: NativeWebViewController | None = None
+        self._last_tray_click_ts: float = 0.0
         self._tooltip = truncate_utf16("Отклик - локальный помощник по вакансиям")
+
+    def open_or_focus_window(self) -> Any:
+        """Поднимает существующее нативное окно или открывает fallback-окно."""
+        with self._state_lock:
+            native = self._native_controller
+        if native is not None and native.is_alive:
+            if native.show_and_focus():
+                return "pywebview"
+        if self._custom_open_window_fn is not None:
+            return self._custom_open_window_fn(self.url, prefer_tab=self.prefer_tab)
+        return open_app_window(self.url, prefer_tab=self.prefer_tab, clean_flags=True)
 
     def request_shutdown(self, reason: str = "requested") -> None:
         """Идемпотентно инициирует остановку приложения из любого потока."""
@@ -465,6 +495,12 @@ class DesktopTrayApp:
         with self._state_lock:
             hwnd = self._hwnd
             win32 = self._win32
+            native = self._native_controller
+        if native is not None:
+            try:
+                native.request_close()
+            except Exception:
+                pass
         if hwnd and win32 is not None:
             try:
                 win32["user32"].PostMessageW(hwnd, _WM_APP_SHUTDOWN, 0, 0)
@@ -487,10 +523,7 @@ class DesktopTrayApp:
     def handle_menu_command(self, cmd_id: int) -> threading.Thread | None:
         """Обрабатывает выбор пункта меню трея без блокировки оконного потока."""
         if cmd_id == MENU_OPEN:
-            return self._dispatch_async(
-                "open",
-                lambda: self._open_window_fn(self.url, prefer_tab=self.prefer_tab),
-            )
+            return self._dispatch_async("open", self.open_or_focus_window)
 
         if cmd_id == MENU_RUN_NOW:
             with self._state_lock:
@@ -567,7 +600,14 @@ class DesktopTrayApp:
 
         self._show_balloon("Статус автопилота", "; ".join(parts))
 
-    def _make_nid(self, *, flags: int, info_title: str = "", info_text: str = "") -> Any:
+    def _make_nid(
+        self,
+        *,
+        flags: int,
+        info_title: str = "",
+        info_text: str = "",
+        silent: bool = True,
+    ) -> Any:
         win32 = self._win32
         assert win32 is not None
         ctypes = win32["ctypes"]
@@ -582,22 +622,26 @@ class DesktopTrayApp:
         if info_title or info_text:
             nid.szInfoTitle = truncate_utf16(info_title, _MAX_INFO_TITLE_UNITS)
             nid.szInfo = truncate_utf16(info_text, _MAX_INFO_TEXT_UNITS)
-            nid.dwInfoFlags = _NIIF_INFO
+            nid.dwInfoFlags = _NIIF_INFO | (_NIIF_NOSOUND if silent else 0)
         return nid
 
-    def _show_balloon(self, title: str, text: str) -> None:
+    def show_notification(self, title: str, text: str, *, silent: bool = True) -> bool:
+        """Показывает нативное уведомление Windows через активную иконку трея."""
         logger.info("%s: %s", title, text)
         with self._state_lock:
             win32 = self._win32
             hwnd = self._hwnd
             icon_added = self._icon_added
         if win32 is None or not hwnd or not icon_added:
-            return
+            return False
         try:
-            nid = self._make_nid(flags=_NIF_INFO, info_title=title, info_text=text)
-            win32["shell32"].Shell_NotifyIconW(_NIM_MODIFY, win32["ctypes"].byref(nid))
+            nid = self._make_nid(flags=_NIF_INFO, info_title=title, info_text=text, silent=silent)
+            return bool(win32["shell32"].Shell_NotifyIconW(_NIM_MODIFY, win32["ctypes"].byref(nid)))
         except Exception:
-            pass
+            return False
+
+    def _show_balloon(self, title: str, text: str) -> None:
+        self.show_notification(title, text, silent=True)
 
     def _add_tray_icon(self, *, retries: int = 5, delay: float = 0.4) -> bool:
         win32 = self._win32
@@ -609,12 +653,14 @@ class DesktopTrayApp:
             if win32["shell32"].Shell_NotifyIconW(_NIM_ADD, ctypes.byref(nid)):
                 with self._state_lock:
                     self._icon_added = True
+                register_tray_notifier(self.show_notification)
                 return True
             if attempt + 1 < retries:
                 time.sleep(delay)
         return False
 
     def _remove_tray_icon(self) -> None:
+        unregister_tray_notifier(self.show_notification)
         with self._state_lock:
             win32 = self._win32
             hwnd = self._hwnd
@@ -690,13 +736,20 @@ class DesktopTrayApp:
         try:
             if msg == _WM_APP_TRAY:
                 event = int(lparam) & 0xFFFF
-                if event == _WM_LBUTTONDBLCLK:
-                    self.handle_menu_command(MENU_OPEN)
+                if event in (_WM_LBUTTONUP, _WM_LBUTTONDBLCLK):
+                    now = time.monotonic()
+                    if now - self._last_tray_click_ts >= 0.35:
+                        self._last_tray_click_ts = now
+                        self.handle_menu_command(MENU_OPEN)
                     return 0
                 if event in (_WM_RBUTTONUP, _WM_CONTEXTMENU):
                     self._show_context_menu()
                     return 0
                 return 0
+
+            if msg == _WM_APP_SHOW_WINDOW:
+                self._dispatch_async("ipc-show", self.open_or_focus_window)
+                return 1
 
             if self._wm_taskbar_created and msg == self._wm_taskbar_created:
                 self._add_tray_icon(retries=3, delay=0.2)
@@ -707,7 +760,7 @@ class DesktopTrayApp:
 
             if msg == _WM_ENDSESSION:
                 if wparam:
-                    self.shutdown_event.set()
+                    self.request_shutdown("windows_endsession")
                     self._remove_tray_icon()
                     user32.DestroyWindow(hwnd)
                 return 0
@@ -719,6 +772,8 @@ class DesktopTrayApp:
                 return 0
 
             if msg == _WM_DESTROY:
+                with self._state_lock:
+                    self._hwnd = None
                 user32.PostQuitMessage(0)
                 return 0
         except Exception as exc:
@@ -727,7 +782,39 @@ class DesktopTrayApp:
 
         return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
 
-    def _run_win32_loop(self) -> bool:
+    def _release_win32_resources(self) -> None:
+        win32 = self._win32
+        if win32 is None:
+            return
+        user32 = win32.get("user32")
+        if user32 is None:
+            return
+        with self._state_lock:
+            hwnd = self._hwnd
+            self._hwnd = None
+            hicon = self._hicon
+            self._hicon = None
+            hinstance = self._hinstance
+            self._hinstance = None
+        if hwnd and threading.get_ident() == self._tray_thread_id:
+            try:
+                user32.DestroyWindow(hwnd)
+            except Exception:
+                pass
+        if hicon:
+            try:
+                user32.DestroyIcon(hicon)
+            except Exception:
+                pass
+        if hinstance:
+            try:
+                user32.UnregisterClassW(self._class_name, hinstance)
+            except Exception:
+                pass
+        self._wndproc = None
+
+    def _run_win32_loop(self, *, ready_event: threading.Event | None = None) -> bool:
+        self._tray_thread_id = threading.get_ident()
         win32 = _build_win32_bindings()
         self._win32 = win32
         ctypes = win32["ctypes"]
@@ -751,12 +838,14 @@ class DesktopTrayApp:
         atom = user32.RegisterClassExW(ctypes.byref(wc))
         if not atom:
             logger.warning("RegisterClassExW завершился с ошибкой: %s", ctypes.get_last_error())
+            if ready_event is not None:
+                ready_event.set()
             return False
 
         hwnd = user32.CreateWindowExW(
             _WS_EX_TOOLWINDOW,
             self._class_name,
-            "OtklikTray",
+            self._ipc_window_name,
             _WS_POPUP,
             0,
             0,
@@ -770,6 +859,8 @@ class DesktopTrayApp:
         if not hwnd:
             logger.warning("CreateWindowExW завершился с ошибкой: %s", ctypes.get_last_error())
             user32.UnregisterClassW(self._class_name, hinstance)
+            if ready_event is not None:
+                ready_event.set()
             return False
 
         with self._state_lock:
@@ -777,8 +868,10 @@ class DesktopTrayApp:
             already_stopping = self.shutdown_event.is_set()
 
         self._wm_taskbar_created = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
-        if self._wm_taskbar_created and hasattr(user32, "ChangeWindowMessageFilterEx"):
-            user32.ChangeWindowMessageFilterEx(hwnd, self._wm_taskbar_created, _MSGFLT_ALLOW, None)
+        if hasattr(user32, "ChangeWindowMessageFilterEx"):
+            if self._wm_taskbar_created:
+                user32.ChangeWindowMessageFilterEx(hwnd, self._wm_taskbar_created, _MSGFLT_ALLOW, None)
+            user32.ChangeWindowMessageFilterEx(hwnd, _WM_APP_SHOW_WINDOW, _MSGFLT_ALLOW, None)
 
         if not self._add_tray_icon(retries=5, delay=0.4):
             logger.warning("Не удалось добавить иконку в системный трей, переход в фоновое ожидание.")
@@ -786,18 +879,28 @@ class DesktopTrayApp:
             user32.UnregisterClassW(self._class_name, hinstance)
             with self._state_lock:
                 self._hwnd = None
+            if ready_event is not None:
+                ready_event.set()
             return False
+
+        if ready_event is not None:
+            ready_event.set()
 
         if already_stopping:
             user32.PostMessageW(hwnd, _WM_APP_SHUTDOWN, 0, 0)
 
         msg = win32["MSG"]()
-        while True:
-            ret = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
-            if ret <= 0:
-                break
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
+        try:
+            while True:
+                ret = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+                if ret <= 0:
+                    break
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self._remove_tray_icon()
+            self._release_win32_resources()
+
         return True
 
     def _run_headless_loop(self) -> None:
@@ -838,14 +941,18 @@ class DesktopTrayApp:
         self._server_thread.start()
 
     def cleanup(self) -> None:
-        """Идемпотентно останавливает иконку, поллер, сервер, runtime JSON и мьютекс."""
+        """Идемпотентно останавливает нативное окно, иконку, поллер, сервер, runtime JSON и мьютекс."""
         with self._cleanup_lock:
             if self._cleaned:
                 return
             self._cleaned = True
 
-        self.shutdown_event.set()
+        self.request_shutdown("cleanup")
         self._remove_tray_icon()
+
+        if self._tray_thread is not None and self._tray_thread.is_alive():
+            if threading.current_thread() is not self._tray_thread:
+                self._tray_thread.join(timeout=3.0)
 
         if self.poller is not None:
             try:
@@ -866,37 +973,41 @@ class DesktopTrayApp:
         except Exception:
             pass
 
-        win32 = self._win32
-        if win32 is not None:
-            user32 = win32["user32"]
-            with self._state_lock:
-                hwnd = self._hwnd
-                self._hwnd = None
-            if hwnd:
-                try:
-                    user32.DestroyWindow(hwnd)
-                except Exception:
-                    pass
-            if self._hicon:
-                try:
-                    user32.DestroyIcon(self._hicon)
-                except Exception:
-                    pass
-                self._hicon = None
-            if self._hinstance:
-                try:
-                    user32.UnregisterClassW(self._class_name, self._hinstance)
-                except Exception:
-                    pass
-                self._hinstance = None
-            self._wndproc = None
+        self._release_win32_resources()
 
         remove_runtime_info(self.base_dir, expected_pid=os.getpid())
         if self.guard is not None:
             self.guard.release()
 
+    def _should_use_native_webview(self) -> bool:
+        if not self.use_native_window or self.prefer_tab or self._custom_open_window_fn is not None:
+            return False
+        if self.headless_no_tray and self.minimized:
+            return False
+        if threading.current_thread() is not threading.main_thread():
+            return False
+        return select_window_backend(prefer_tab=False, prefer_native=True) == "pywebview"
+
+    def _start_tray_background_thread(self) -> bool:
+        """Запускает Win32-трей в отдельном потоке, когда главный поток занят pywebview."""
+        if self.headless_no_tray or sys.platform != "win32":
+            return False
+
+        ready = threading.Event()
+        holder = {"ok": False}
+
+        def _tray_worker() -> None:
+            holder["ok"] = self._run_win32_loop(ready_event=ready)
+
+        thread = threading.Thread(target=_tray_worker, name="otklik-win32-tray", daemon=True)
+        self._tray_thread = thread
+        thread.start()
+        ready.wait(timeout=3.0)
+        with self._state_lock:
+            return bool(self._icon_added or holder["ok"])
+
     def run(self, *, on_ready: Callable[[DesktopTrayApp, RuntimeInfo], None] | None = None) -> int:
-        """Запускает HTTP-сервер, открывает окно (если не minimized) и крутит цикл трея."""
+        """Запускает HTTP-сервер, нативное окно (или fallback) и цикл трея."""
         try:
             info = write_runtime_info(self.base_dir, self.port, pid=os.getpid())
             self._start_http_server()
@@ -904,11 +1015,43 @@ class DesktopTrayApp:
             if on_ready is not None:
                 on_ready(self, info)
 
-            if not self.minimized:
-                self._dispatch_async(
-                    "initial-open",
-                    lambda: self._open_window_fn(self.url, prefer_tab=self.prefer_tab),
+            if self._should_use_native_webview():
+                tray_active = self._start_tray_background_thread()
+                controller = NativeWebViewController(
+                    self.url,
+                    minimize_to_tray=tray_active,
+                    start_hidden=self.minimized,
+                    storage_path=self.base_dir / ".state" / "webview2",
+                    on_window_closed=lambda: self.request_shutdown("window_closed"),
                 )
+                with self._state_lock:
+                    self._native_controller = controller
+
+                try:
+                    controller.run()
+                    self.request_shutdown("native_window_exited")
+                    if self._tray_thread is not None and self._tray_thread.is_alive():
+                        self._tray_thread.join(timeout=3.0)
+                    return 0
+                except Exception as exc:
+                    logger.warning(
+                        "Ошибка инициализации нативного окна WebView2 (%s), переход на fallback Edge/браузер",
+                        exc,
+                    )
+                    with self._state_lock:
+                        self._native_controller = None
+                    if not self.minimized:
+                        self._dispatch_async("fallback-open", self.open_or_focus_window)
+                    if tray_active and self._tray_thread is not None:
+                        while self._tray_thread.is_alive() and not self.shutdown_event.is_set():
+                            self.shutdown_event.wait(timeout=0.25)
+                        self._tray_thread.join(timeout=3.0)
+                    elif not self.shutdown_event.is_set():
+                        self._run_headless_loop()
+                    return 0
+
+            if not self.minimized:
+                self._dispatch_async("initial-open", self.open_or_focus_window)
 
             if not self.headless_no_tray and sys.platform == "win32":
                 tray_ok = self._run_win32_loop()
@@ -927,11 +1070,12 @@ def run_desktop_app(
     minimized: bool = False,
     prefer_tab: bool = False,
     headless_no_tray: bool = False,
+    use_native_window: bool = True,
     enable_telegram_poller: bool = True,
     on_ready: Callable[[DesktopTrayApp, RuntimeInfo], None] | None = None,
     open_window_fn: Callable[..., Any] | None = None,
 ) -> int:
-    """Точка входа настольного приложения Отклик v4.0."""
+    """Точка входа настольного приложения Отклик v4.2."""
     resolved = Path(base_dir).resolve()
     open_fn = open_window_fn if open_window_fn is not None else open_app_window
 
@@ -941,7 +1085,10 @@ def run_desktop_app(
         if existing is not None:
             logger.info("Отклик уже запущен на %s (PID %s)", existing.url, existing.pid)
             if not minimized:
-                open_fn(existing.url, prefer_tab=prefer_tab)
+                if prefer_tab or open_window_fn is not None:
+                    open_fn(existing.url, prefer_tab=prefer_tab)
+                elif not notify_existing_instance_show(resolved):
+                    open_app_window(existing.url, prefer_tab=False, clean_flags=True)
             return 0
         # Защита от застрявшего состояния: повторно проверим и очистим мёртвый файл
         cleanup_stale_runtime(resolved)
@@ -978,7 +1125,8 @@ def run_desktop_app(
         minimized=minimized,
         prefer_tab=prefer_tab,
         headless_no_tray=headless_no_tray,
-        open_window_fn=open_fn,
+        use_native_window=use_native_window,
+        open_window_fn=open_window_fn,
     )
 
     return app.run(on_ready=on_ready)

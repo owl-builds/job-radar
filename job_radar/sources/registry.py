@@ -21,7 +21,8 @@ def register_source(name: str) -> Callable[[type[BaseSource]], type[BaseSource]]
 
 
 def get_source(name: str) -> BaseSource | None:
-    cls = _SOURCE_REGISTRY.get(name)
+    key = "telegram" if name == "telegram_channels" else name
+    cls = _SOURCE_REGISTRY.get(key)
     return cls() if cls is not None else None
 
 
@@ -32,12 +33,15 @@ def list_registered_sources() -> list[str]:
 def ensure_builtin_sources_loaded() -> None:
     """Импортирует все встроенные коннекторы, чтобы заполнить реестр."""
     from job_radar.sources import (  # noqa: F401
+        arbeitnow,
         geekjob,
         getmatch,
         habr,
         hh,
+        jobicy,
         rabota,
         remoteok,
         remotive,
         telegram_channels,
+        weworkremotely,
     )

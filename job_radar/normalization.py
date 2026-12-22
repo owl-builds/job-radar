@@ -924,3 +924,170 @@ def detect_freelance_and_salary_clickbait(
                     )
 
     return flags
+
+
+# ============================================================================
+# Фильтры рынка/страны и зачистка технарского жаргона скоринга (v4.2)
+# ============================================================================
+
+KAZAKHSTAN_LOCATION_MARKERS: tuple[str, ...] = (
+    "казахстан",
+    "kazakhstan",
+    "алматы",
+    "almaty",
+    "астана",
+    "astana",
+    "нур-султан",
+    "шымкент",
+    "караганда",
+    "атырау",
+    "актобе",
+    "павлодар",
+    "усть-каменогорск",
+    "костанай",
+    "актау",
+    "тараз",
+    "семей",
+    "кокшетау",
+    "талдыкорган",
+    "кызылорда",
+    "туркестан",
+)
+
+_KZT_SALARY_RE = re.compile(
+    r"(?:₸|\bkzt\b|\bтенге\b|(?<=\d)\s*тг\.?(?![a-zа-я0-9])|\bтг\.(?![a-zа-я0-9]))",
+    re.IGNORECASE,
+)
+
+_PENALTY_PAREN_RE = re.compile(
+    r"\(\s*(?:штраф|penalty)\s*[-+]?\s*\d+[^)]*\)",
+    re.IGNORECASE,
+)
+_BONUS_PLUS_RE = re.compile(
+    r"\bбонус\s*\+\s*\d+(?:\s*балл\w*)?",
+    re.IGNORECASE,
+)
+_BARE_MINUS_PENALTY_RE = re.compile(
+    r"\(\s*-\d{1,2}\s*\)",
+)
+
+
+def should_restrict_ru_market(profile: Any) -> bool:
+    """Возвращает True, если выбран рынок РФ (`ru`) и площадка `hh_kz` выключена."""
+    if profile is None:
+        return True
+    market = str(getattr(profile, "target_market", "ru") or "ru").strip().lower()
+    if market != "ru":
+        return False
+    sources_obj = getattr(profile, "sources", None)
+    enabled_map = getattr(sources_obj, "enabled", None) if sources_obj is not None else None
+    if isinstance(enabled_map, dict) and bool(enabled_map.get("hh_kz", False)):
+        return False
+    return True
+
+
+def is_kazakhstan_or_kzt_vacancy(
+    *,
+    salary: str = "",
+    salary_currency: str = "",
+    location: str = "",
+    url: str = "",
+    title: str = "",
+) -> bool:
+    """Определяет вакансии Казахстана или в валюте KZT (тенге)."""
+    curr = str(salary_currency or "").strip().upper()
+    if curr == "KZT":
+        return True
+    sal_txt = normalize_text(salary)
+    if sal_txt and _KZT_SALARY_RE.search(sal_txt):
+        return True
+    url_low = str(url or "").strip().lower()
+    if "hh.kz" in url_low:
+        return True
+    loc_norm = normalize_text(location)
+    title_norm = normalize_text(title)
+    for marker in KAZAKHSTAN_LOCATION_MARKERS:
+        if marker in loc_norm:
+            return True
+        if f"({marker})" in title_norm or f" {marker}" in title_norm:
+            return True
+    return False
+
+
+def sanitize_user_scoring_text(text: str) -> str:
+    """Убирает из пользовательских причин скоринга технический жаргон и длинные/средние тире."""
+    if not text:
+        return ""
+    s = str(text).strip()
+    if not s:
+        return ""
+    if s in ("—", "–"):
+        return "-"
+
+    s = re.sub(
+        r"смежная\s+нецелевая\s+роль\s+без\s+прямой\s+сборки(?:\s*\([^)]*\))?",
+        "Смежная роль: вакансия заметно отличается от вашего основного профиля, поэтому процент совпадения снижен",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = _PENALTY_PAREN_RE.sub("(процент совпадения снижен)", s)
+    s = _BARE_MINUS_PENALTY_RE.sub("(процент совпадения снижен)", s)
+    s = _BONUS_PLUS_RE.sub("дополнительный плюс", s)
+    s = re.sub(r"\bбез\s+прямой\s+сборки\b", "без профильных практических задач", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bбез\s+сборки(?:\s+кода)?\b", "без прикладной реализации", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсо\s+сборкой\b", "с практической разработкой", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсборка\b", "разработка", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсборки\b", "разработки", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсборку\b", "разработку", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсборке\b", "разработке", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bсборкой\b", "разработкой", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bштраф\s*[-+]?\s*\d+(?:\s*балл\w*)?", "процент совпадения снижен", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bштраф\w*", "снижение оценки", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bpenalt(?:y|ies)\b", "снижение оценки", s, flags=re.IGNORECASE)
+
+    # Заменяем длинные и средние тире на обычный дефис
+    s = re.sub(r"(\d)\s*[—–]\s*(\d)", r"\1-\2", s)
+    s = re.sub(r"\s*[—–]\s*", " - ", s)
+    s = re.sub(r"[ \t]{2,}", " ", s).strip()
+    return s
+
+
+_RU_TO_EN_KEYWORD_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("разработчик", ("developer", "engineer")),
+    ("программист", ("developer", "software")),
+    ("питон", ("python",)),
+    ("аналитик", ("analyst", "analytics")),
+    ("тестировщик", ("qa", "tester", "quality")),
+    ("автоматизац", ("automation",)),
+    ("менеджер", ("manager",)),
+    ("проект", ("project", "product")),
+    ("продукт", ("product",)),
+    ("маркетолог", ("marketing", "growth")),
+    ("дизайнер", ("designer", "design", "ux", "ui")),
+    ("закуп", ("procurement", "buyer", "purchasing", "sourcing")),
+    ("вэд", ("import", "export", "supply chain", "logistics", "customs", "procurement")),
+    ("логист", ("logistics", "supply chain")),
+    ("продаж", ("sales", "account")),
+    ("контент", ("content", "creator", "copywriter")),
+    ("видео", ("video", "editor", "motion")),
+    ("поддержк", ("support", "customer")),
+    ("рекрутер", ("recruiter", "talent", "hr")),
+    ("бухгалтер", ("accountant", "finance")),
+    ("юрист", ("legal", "counsel")),
+)
+
+
+def expand_keywords_for_en_sources(keywords: Sequence[str]) -> tuple[tuple[list[re.Pattern[str]], list[str]], bool]:
+    """Готовит паттерны для англоязычных источников и возвращает флаг all_cyrillic."""
+    cleaned = [str(k).strip() for k in (keywords or []) if str(k or "").strip()]
+    if not cleaned:
+        return ([], []), False
+
+    has_latin = any(re.search(r"[a-zA-Z]", kw) for kw in cleaned)
+    expanded = list(cleaned)
+    for kw in cleaned:
+        low = normalize_text(kw)
+        for ru_stem, en_terms in _RU_TO_EN_KEYWORD_MAP:
+            if ru_stem in low:
+                expanded.extend(en_terms)
+    return compile_keyword_patterns(expanded), (not has_latin)

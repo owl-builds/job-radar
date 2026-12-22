@@ -14,7 +14,13 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from job_radar.normalization import clean_html, interleave_groups, parse_salary_range
+from job_radar.normalization import (
+    clean_html,
+    interleave_groups,
+    is_kazakhstan_or_kzt_vacancy,
+    parse_salary_range,
+    should_restrict_ru_market,
+)
 from job_radar.sources.base import BaseSource, SourceContext, Vacancy
 from job_radar.sources.registry import register_source
 
@@ -74,12 +80,27 @@ class _HHFamilySource(BaseSource):
     host: str = "hh.ru"
     web_base: str = "https://hh.ru"
 
+    def _restrict_to_ru_only(self, ctx: SourceContext) -> bool:
+        return self.name == "hh" and should_restrict_ru_market(ctx.profile)
+
+    def _is_rejected_kz_item(self, vac: Vacancy, restrict_ru: bool) -> bool:
+        if not restrict_ru:
+            return False
+        return is_kazakhstan_or_kzt_vacancy(
+            salary=vac.salary,
+            salary_currency=vac.salary_currency,
+            location=vac.location,
+            url=vac.url,
+            title=vac.title,
+        )
+
     def _collect_via_api(self, ctx: SourceContext) -> tuple[list[Vacancy], list[str]] | None:
         search = ctx.profile.search
         plan = _build_query_plan(search.queries, search.fulltext_queries)
         if not plan:
             return [], []
 
+        restrict_ru = self._restrict_to_ru_only(ctx)
         headers = {"Authorization": f"Bearer {ctx.hh_access_token}"} if ctx.hh_access_token else {}
         groups: list[list[Vacancy]] = []
         errors: list[str] = []
@@ -101,6 +122,8 @@ class _HHFamilySource(BaseSource):
                 params["schedule"] = "remote"
             if search.area_ids:
                 params["area"] = search.area_ids
+            elif restrict_ru:
+                params["area"] = "113"
 
             try:
                 resp = ctx.client.get("https://api.hh.ru/vacancies", params=params, headers=headers)
@@ -142,32 +165,34 @@ class _HHFamilySource(BaseSource):
                 location = f"{area} ({fmt_label})" if fmt_label else area
 
                 sal_obj = item.get("salary") or {}
+                raw_sal_curr = str(sal_obj.get("currency") or "").strip()
                 sal_gross = sal_obj.get("gross") if isinstance(sal_obj.get("gross"), bool) else None
                 parsed_sal = parse_salary_range(
                     raw_from=sal_obj.get("from"),
                     raw_to=sal_obj.get("to"),
-                    currency_hint=str(sal_obj.get("currency") or ""),
+                    currency_hint=raw_sal_curr,
                     gross_hint=sal_gross,
                     rates=ctx.currency_rates,
                 )
 
-                query_items.append(
-                    Vacancy(
-                        source=self.name,
-                        external_id=ext_id,
-                        title=str(item.get("name") or "Без названия").strip(),
-                        company=str((item.get("employer") or {}).get("name") or "Не указана").strip(),
-                        url=str(item.get("alternate_url") or f"{self.web_base}/vacancy/{ext_id}"),
-                        salary=parsed_sal.display,
-                        salary_min_norm=parsed_sal.min_rub,
-                        salary_max_norm=parsed_sal.max_rub,
-                        salary_currency=parsed_sal.currency,
-                        location=location,
-                        published_at=str(item.get("published_at") or ""),
-                        description=desc[:2500],
-                        has_test=_extract_hh_has_test(item),
-                    )
+                vac = Vacancy(
+                    source=self.name,
+                    external_id=ext_id,
+                    title=str(item.get("name") or "Без названия").strip(),
+                    company=str((item.get("employer") or {}).get("name") or "Не указана").strip(),
+                    url=str(item.get("alternate_url") or f"{self.web_base}/vacancy/{ext_id}"),
+                    salary=parsed_sal.display,
+                    salary_min_norm=parsed_sal.min_rub,
+                    salary_max_norm=parsed_sal.max_rub,
+                    salary_currency=parsed_sal.currency or raw_sal_curr.upper(),
+                    location=location,
+                    published_at=str(item.get("published_at") or ""),
+                    description=desc[:2500],
+                    has_test=_extract_hh_has_test(item),
                 )
+                if self._is_rejected_kz_item(vac, restrict_ru):
+                    continue
+                query_items.append(vac)
             if query_items:
                 groups.append(query_items)
 
@@ -179,6 +204,7 @@ class _HHFamilySource(BaseSource):
         if not plan:
             return [], []
 
+        restrict_ru = self._restrict_to_ru_only(ctx)
         groups: list[list[Vacancy]] = []
         errors: list[str] = []
         seen_ids: set[str] = set()
@@ -198,6 +224,8 @@ class _HHFamilySource(BaseSource):
                 params["schedule"] = "remote"
             if search.area_ids:
                 params["area"] = search.area_ids
+            elif restrict_ru:
+                params["area"] = "113"
 
             try:
                 resp = ctx.client.get(f"{self.web_base}/search/vacancy", params=params, browser=True)
@@ -238,33 +266,35 @@ class _HHFamilySource(BaseSource):
                     desc_parts = [f"Вакансия: {title}", f"Компания: {company}", f"Локация: {location}"]
 
                 comp = item.get("compensation") or {}
+                raw_comp_curr = str(comp.get("currencyCode") or comp.get("currency") or "").strip()
                 comp_gross = comp.get("gross") if isinstance(comp.get("gross"), bool) else None
                 parsed_sal = parse_salary_range(
                     raw_from=comp.get("from"),
                     raw_to=comp.get("to"),
-                    currency_hint=str(comp.get("currencyCode") or comp.get("currency") or ""),
+                    currency_hint=raw_comp_curr,
                     gross_hint=comp_gross,
                     rates=ctx.currency_rates,
                 )
                 pub_time = (item.get("publicationTime") or {}).get("$") or ""
 
-                query_items.append(
-                    Vacancy(
-                        source=self.name,
-                        external_id=ext_id,
-                        title=title,
-                        company=company,
-                        url=url,
-                        salary=parsed_sal.display,
-                        salary_min_norm=parsed_sal.min_rub,
-                        salary_max_norm=parsed_sal.max_rub,
-                        salary_currency=parsed_sal.currency,
-                        location=location,
-                        published_at=str(pub_time),
-                        description=" | ".join(desc_parts)[:2500],
-                        has_test=_extract_hh_has_test(item),
-                    )
+                vac = Vacancy(
+                    source=self.name,
+                    external_id=ext_id,
+                    title=title,
+                    company=company,
+                    url=url,
+                    salary=parsed_sal.display,
+                    salary_min_norm=parsed_sal.min_rub,
+                    salary_max_norm=parsed_sal.max_rub,
+                    salary_currency=parsed_sal.currency or raw_comp_curr.upper(),
+                    location=location,
+                    published_at=str(pub_time),
+                    description=" | ".join(desc_parts)[:2500],
+                    has_test=_extract_hh_has_test(item),
                 )
+                if self._is_rejected_kz_item(vac, restrict_ru):
+                    continue
+                query_items.append(vac)
             if query_items:
                 groups.append(query_items)
 

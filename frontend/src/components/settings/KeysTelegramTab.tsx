@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Bell,
+  BookOpen,
   Check,
   Copy,
   Download,
@@ -8,7 +10,6 @@ import {
   Eye,
   EyeOff,
   FileKey2,
-  HelpCircle,
   Loader2,
   Pencil,
   Plus,
@@ -28,6 +29,7 @@ import type {
   LlmCatalogItem,
   LlmProviderCard,
 } from "../../api/types";
+import { detectBrowserTzOffsetHours } from "../../utils/v4";
 import { OtklikLogoMark } from "../layout/Sidebar";
 
 interface KeysTelegramTabProps {
@@ -115,6 +117,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
   onNotify,
 }) => {
   const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [tgGuideModalOpen, setTgGuideModalOpen] = useState(false);
   const [geminiModalOpen, setGeminiModalOpen] = useState(false);
   const [editingBackupIdx, setEditingBackupIdx] = useState<number | null>(null);
   const [showTgToken, setShowTgToken] = useState(false);
@@ -195,9 +198,18 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
     setImportPreview(null);
   };
 
+  // Тихо определяем смещение часового пояса из браузера, убирая ручное поле UTC с глаз пользователя
+  useEffect(() => {
+    const detected = detectBrowserTzOffsetHours();
+    if (form.tz_offset_hours !== detected) {
+      onChangeForm({ ...form, tz_offset_hours: detected });
+    }
+  }, [form.profile_id]);
+
   useEffect(() => {
     if (
       !guideModalOpen &&
+      !tgGuideModalOpen &&
       !geminiModalOpen &&
       editingBackupIdx === null &&
       !exportModalOpen &&
@@ -208,6 +220,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setGuideModalOpen(false);
+        setTgGuideModalOpen(false);
         setGeminiModalOpen(false);
         setEditingBackupIdx(null);
         if (exportModalOpen) closeExportModal();
@@ -216,7 +229,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [guideModalOpen, geminiModalOpen, editingBackupIdx, exportModalOpen, importModalOpen]);
+  }, [guideModalOpen, tgGuideModalOpen, geminiModalOpen, editingBackupIdx, exportModalOpen, importModalOpen]);
 
   const providers: LlmProviderCard[] = form.llm_providers?.length
     ? form.llm_providers
@@ -507,12 +520,15 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
   const primaryDead = deadProviders[primaryCard.id] || deadProviders[primaryCard.provider];
   const tgConnected = Boolean(form.telegram_bot_token?.trim() && form.telegram_chat_id?.trim());
   const activeBackupCard = editingBackupIdx !== null ? providers[editingBackupIdx] : null;
+  const notifyDesktop = form.notify_desktop ?? true;
+  const notifyTelegram = form.notify_telegram ?? tgConnected;
+  const notifySound = form.notify_sound ?? false;
 
   return (
-    <div data-testid="settings-tab-keys" className="space-y-3.5">
+    <div data-testid="settings-tab-keys" className="space-y-3">
       {/* Компактная панель экспорта и импорта зашифрованных ключей */}
       <div
-        className="rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+        className="rounded-2xl border px-4 py-2 flex flex-wrap items-center justify-between gap-3"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-hairline)",
@@ -521,16 +537,16 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div
-            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+            className="w-7.5 h-7.5 rounded-xl flex items-center justify-center shrink-0"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-soft-text)" }}
           >
-            <FileKey2 size={16} strokeWidth={1.9} />
+            <FileKey2 size={15} strokeWidth={1.9} />
           </div>
           <div className="min-w-0">
             <div className="text-[13.5px] font-semibold leading-tight" style={{ color: "var(--text-primary)" }}>
               Перенос API-ключей через .otklik-keys
             </div>
-            <div className="text-[12px] truncate mt-0.5" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>
               Зашифрованный файл с паролем: резюме, профиль и база вакансий не экспортируются
             </div>
           </div>
@@ -541,29 +557,95 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
             type="button"
             data-testid="btn-export-keys"
             onClick={openExportModal}
-            className="btn-outline h-8.5 px-3.5 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
+            className="btn-outline h-8 px-3 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5"
           >
-            <Download size={14} strokeWidth={1.9} />
+            <Download size={13.5} strokeWidth={1.9} />
             <span>Экспорт ключей</span>
           </button>
           <button
             type="button"
             data-testid="btn-import-keys"
             onClick={openImportModal}
-            className="btn-outline h-8.5 px-3.5 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
+            className="btn-outline h-8 px-3 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5"
           >
-            <Upload size={14} strokeWidth={1.9} />
+            <Upload size={13.5} strokeWidth={1.9} />
             <span>Импорт ключей</span>
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Компактная полоса: Куда присылать уведомления */}
+      <div
+        data-testid="notifications-channel-bar"
+        className="rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-hairline)",
+          boxShadow: "var(--shadow-card)",
+        }}
+      >
+        <div className="flex items-center gap-2 shrink-0">
+          <Bell size={15} strokeWidth={1.9} style={{ color: "var(--accent-primary)" }} />
+          <span className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            Куда присылать уведомления
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-5">
+          {(
+            [
+              {
+                id: "desktop",
+                label: "На компьютере (Windows)",
+                checked: notifyDesktop,
+                onToggle: (v: boolean) => onChangeForm({ ...form, notify_desktop: v }),
+              },
+              {
+                id: "telegram",
+                label: "В Telegram",
+                checked: notifyTelegram,
+                onToggle: (v: boolean) => onChangeForm({ ...form, notify_telegram: v }),
+              },
+              {
+                id: "sound",
+                label: "Тихий звук",
+                checked: notifySound,
+                onToggle: (v: boolean) => onChangeForm({ ...form, notify_sound: v }),
+              },
+            ] as const
+          ).map((item) => (
+            <label
+              key={item.id}
+              className="inline-flex items-center gap-2 text-[13px] cursor-pointer select-none"
+            >
+              <button
+                type="button"
+                role="switch"
+                data-notify-toggle={item.id}
+                aria-checked={item.checked}
+                onClick={() => item.onToggle(!item.checked)}
+                className="w-8.5 h-5 rounded-full p-0.5 transition-colors flex items-center shrink-0"
+                style={{
+                  backgroundColor: item.checked ? "var(--accent-primary)" : "var(--border-strong)",
+                  justifyContent: item.checked ? "flex-end" : "flex-start",
+                }}
+              >
+                <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+              </button>
+              <span style={{ color: item.checked ? "var(--text-primary)" : "var(--text-secondary)" }}>
+                {item.label}
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
         {/* Левая колонка: Основной ИИ + Резервные нейросети */}
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           {/* Карточка: Основной ИИ - Google Gemini */}
           <section
-            className="rounded-2xl border p-5 space-y-3.5"
+            className="rounded-2xl border p-4.5 space-y-3"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-hairline)",
@@ -571,11 +653,11 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
             }}
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-[15.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
                   Основной ИИ - Google Gemini
                 </h2>
-                <p className="text-[12.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                <p className="text-[12px] mt-0.5 truncate" style={{ color: "var(--text-muted)" }}>
                   Бесплатный ключ · модель {primaryCard.model}
                 </p>
               </div>
@@ -583,11 +665,15 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
                 type="button"
                 data-testid="btn-gemini-guide"
                 onClick={() => setGuideModalOpen(true)}
-                className="text-[12.5px] font-medium inline-flex items-center gap-1 hover:underline shrink-0 pt-0.5"
-                style={{ color: "var(--accent-soft-text)" }}
+                className="h-7.5 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--accent-soft-border)",
+                  color: "var(--accent-soft-text)",
+                }}
               >
-                <HelpCircle size={13.5} strokeWidth={2} />
-                <span>Где взять ключ?</span>
+                <BookOpen size={12.5} strokeWidth={2} />
+                <span>Инструкция (1 мин)</span>
               </button>
             </div>
 
@@ -676,7 +762,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
 
           {/* Карточка: Резервные нейросети */}
           <section
-            className="rounded-2xl border p-5 space-y-3"
+            className="rounded-2xl border p-4.5 space-y-2.5"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-hairline)",
@@ -684,16 +770,16 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
             }}
           >
             <div>
-              <h2 className="text-[15.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              <h2 className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
                 Резервные нейросети
               </h2>
-              <p className="text-[12.5px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+              <p className="text-[12px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
                 Автоматический запасной вариант при лимитах основного сервиса
               </p>
             </div>
 
             <div
-              className="divide-y max-h-[210px] overflow-y-auto visible-scroll"
+              className="divide-y max-h-[156px] overflow-y-auto visible-scroll"
               style={{ borderColor: "var(--border-hairline)" }}
             >
               {backupCards.length === 0 ? (
@@ -785,7 +871,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
 
         {/* Правая колонка: Уведомления в Telegram */}
         <section
-          className="rounded-2xl border p-5 space-y-3"
+          className="rounded-2xl border p-4.5 space-y-2.5"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-hairline)",
@@ -793,31 +879,48 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
           }}
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              Уведомления в Telegram
-            </h2>
-            {tgConnected ? (
-              <span
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[12px] font-medium"
-                style={{ backgroundColor: "var(--status-high-bg)", color: "var(--status-high)" }}
-              >
-                <Check size={12.5} strokeWidth={2.4} />
-                <span>Бот подключён</span>
-              </span>
-            ) : (
-              <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                Не настроен
-              </span>
-            )}
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-[15px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                Уведомления в Telegram
+              </h2>
+              {tgConnected ? (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11.5px] font-medium shrink-0"
+                  style={{ backgroundColor: "var(--status-high-bg)", color: "var(--status-high)" }}
+                >
+                  <Check size={11.5} strokeWidth={2.4} />
+                  <span>Подключён</span>
+                </span>
+              ) : (
+                <span className="text-[11.5px] shrink-0" style={{ color: "var(--text-muted)" }}>
+                  Не настроен
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="btn-telegram-guide"
+              onClick={() => setTgGuideModalOpen(true)}
+              className="h-7.5 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                borderColor: "var(--accent-soft-border)",
+                color: "var(--accent-soft-text)",
+              }}
+            >
+              <BookOpen size={12.5} strokeWidth={2} />
+              <span>Инструкция (1 мин)</span>
+            </button>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             <div className="space-y-1">
-              <label className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              <label className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
                 Токен бота (@BotFather)
               </label>
               <div
-                className="h-9 px-3 rounded-xl border flex items-center gap-2"
+                className="h-8.5 px-3 rounded-xl border flex items-center gap-2"
                 style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
               >
                 <input
@@ -838,44 +941,29 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
+            <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
               <div className="space-y-1 min-w-0">
-                <label className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                <label className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
                   Ваш Chat ID
                 </label>
                 <input
                   value={form.telegram_chat_id}
                   onChange={(e) => onChangeForm({ ...form, telegram_chat_id: e.target.value })}
                   placeholder="123456789"
-                  className="w-full h-9 px-3 rounded-xl border text-[13px] font-mono-code tabular-nums outline-none"
+                  className="w-full h-8.5 px-3 rounded-xl border text-[13px] font-mono-code tabular-nums outline-none"
                   style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
                 />
               </div>
 
               <button
                 type="button"
+                data-testid="btn-detect-telegram-chat"
                 onClick={() => void handleDetectChat()}
                 disabled={detectingChat}
-                className="btn-outline h-9 px-3 rounded-xl text-[12.5px] font-medium shrink-0"
+                className="btn-outline h-8.5 px-3 rounded-xl text-[12.5px] font-medium shrink-0 whitespace-nowrap"
               >
-                {detectingChat ? "Ищу..." : "Найти чат"}
+                {detectingChat ? "Определяем..." : "Определить автоматически"}
               </button>
-
-              <div className="space-y-1">
-                <label className="text-[12px] font-medium block text-center" style={{ color: "var(--text-muted)" }}>
-                  UTC
-                </label>
-                <input
-                  type="number"
-                  min={-12}
-                  max={14}
-                  value={form.tz_offset_hours}
-                  onChange={(e) => onChangeForm({ ...form, tz_offset_hours: Number(e.target.value) || 0 })}
-                  className="w-14 h-9 px-1.5 rounded-xl border text-[13px] text-center tabular-nums outline-none"
-                  style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
-                  title="Часовой пояс (смещение UTC в часах)"
-                />
-              </div>
             </div>
 
             <button
@@ -883,16 +971,16 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
               data-testid="btn-send-telegram-test"
               onClick={() => void handleSendTestTelegram()}
               disabled={sendingTestTg}
-              className="btn-outline h-9 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2"
+              className="btn-outline h-8.5 px-3.5 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-2"
               style={{
                 borderColor: "var(--accent-soft-border)",
                 color: "var(--accent-soft-text)",
               }}
             >
               {sendingTestTg ? (
-                <Loader2 size={14} strokeWidth={2} className="animate-spin" />
+                <Loader2 size={13.5} strokeWidth={2} className="animate-spin" />
               ) : (
-                <Send size={13.5} strokeWidth={1.9} />
+                <Send size={13} strokeWidth={1.9} />
               )}
               <span>Прислать тестовое уведомление</span>
             </button>
@@ -900,21 +988,21 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
 
           {/* Компактное превью уведомления в телефоне */}
           <div
-            className="rounded-xl border p-3.5 space-y-2.5"
+            className="rounded-xl border p-3 space-y-2"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--border-hairline)",
             }}
           >
-            <div className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+            <div className="text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
               Как выглядят уведомления в телефоне
             </div>
 
             <div className="flex items-start gap-2.5">
-              <OtklikLogoMark size={28} />
+              <OtklikLogoMark size={26} />
               <div className="flex-1 min-w-0 space-y-1.5">
                 <div
-                  className="rounded-xl border p-3 text-[12px] leading-snug space-y-1"
+                  className="rounded-xl border p-2.5 text-[11.5px] leading-snug space-y-0.5"
                   style={{
                     backgroundColor: "var(--bg-surface)",
                     borderColor: "var(--border-hairline)",
@@ -923,18 +1011,18 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold">Отклик</span>
-                    <span className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+                    <span className="text-[10.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
                       14:20
                     </span>
                   </div>
-                  <div className="tabular-nums">1. Менеджер проектов - Альфа (88%) · 140-200 тыс. ₽</div>
-                  <div className="tabular-nums">2. Аналитик данных - Вектор (85%) · 160-220 тыс. ₽</div>
+                  <div className="tabular-nums truncate">1. Менеджер проектов - Альфа (88%) · 140-200 тыс. ₽</div>
+                  <div className="tabular-nums truncate">2. Аналитик данных - Вектор (85%) · 160-220 тыс. ₽</div>
                   <div style={{ color: "var(--text-secondary)" }}>Черновики писем готовы во Входящих.</div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-1.5">
                   <div
-                    className="h-7 rounded-lg border flex items-center justify-center text-[11.5px] font-medium"
+                    className="h-6.5 rounded-lg border flex items-center justify-center text-[11px] font-medium"
                     style={{
                       backgroundColor: "var(--bg-surface)",
                       borderColor: "var(--border-hairline)",
@@ -944,7 +1032,7 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
                     Просмотрено / Скрыть
                   </div>
                   <div
-                    className="h-7 rounded-lg border flex items-center justify-center text-[11.5px] font-medium"
+                    className="h-6.5 rounded-lg border flex items-center justify-center text-[11px] font-medium"
                     style={{
                       backgroundColor: "var(--bg-surface)",
                       borderColor: "var(--border-hairline)",
@@ -963,21 +1051,26 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
       {/* Модалка инструкции «Где взять ключ за 1 минуту?» */}
       {guideModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setGuideModalOpen(false);
           }}
         >
           <div
-            className="w-full max-w-[540px] rounded-2xl border shadow-2xl overflow-hidden"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+            className="w-full max-w-[540px] rounded-2xl border overflow-hidden"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-strong)",
+              boxShadow: "var(--shadow-popover)",
+            }}
           >
             <div
               className="px-6 py-4 border-b flex items-center justify-between gap-3"
               style={{ borderColor: "var(--border-hairline)" }}
             >
               <h3 className="text-[16.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                Где взять бесплатный ключ Google Gemini?
+                Как получить бесплатный ключ Google Gemini (1 мин)
               </h3>
               <button
                 type="button"
@@ -991,21 +1084,120 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
             </div>
 
             <div className="p-6 space-y-4 text-[14px]" style={{ color: "var(--text-primary)" }}>
-              <ol className="list-decimal list-inside space-y-2 leading-relaxed">
-                <li>Откройте Google AI Studio и войдите в обычный Google-аккаунт.</li>
-                <li>Нажмите Create API key и скопируйте созданный ключ.</li>
-                <li>Вставьте ключ в настройках Gemini. Для защиты от лимитов можно добавить несколько ключей через запятую.</li>
+              <ol className="list-decimal list-inside space-y-2.5 leading-relaxed">
+                <li>
+                  Откройте{" "}
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold hover:underline"
+                    style={{ color: "var(--accent-soft-text)" }}
+                  >
+                    aistudio.google.com
+                  </a>{" "}
+                  и войдите под обычным Google-аккаунтом.
+                </li>
+                <li>Нажмите Create API key и скопируйте созданную строку ключа.</li>
+                <li>Нажмите «Изменить» в карточке Gemini, вставьте ключ (можно несколько через запятую) и нажмите «Проверить ключи».</li>
               </ol>
 
-              <a
-                href="https://aistudio.google.com/apikey"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-primary h-9.5 px-4 rounded-xl text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary h-9.5 px-4 rounded-xl text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                >
+                  <span>Открыть Google AI Studio</span>
+                  <ExternalLink size={14} strokeWidth={2} />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setGuideModalOpen(false)}
+                  className="btn-outline h-9.5 px-4 rounded-xl text-[13px] font-medium"
+                >
+                  Закрыть
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка инструкции «Как подключить Telegram за 1 минуту» */}
+      {tgGuideModalOpen && (
+        <div
+          data-testid="modal-telegram-guide"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setTgGuideModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-[540px] rounded-2xl border overflow-hidden"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-strong)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <div
+              className="px-6 py-4 border-b flex items-center justify-between gap-3"
+              style={{ borderColor: "var(--border-hairline)" }}
+            >
+              <h3 className="text-[16.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Подключение Telegram-уведомлений (1 мин)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTgGuideModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-subtle)]"
+                style={{ color: "var(--text-muted)" }}
+                aria-label="Закрыть"
               >
-                <span>Открыть Google AI Studio</span>
-                <ExternalLink size={14} strokeWidth={2} />
-              </a>
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-[14px]" style={{ color: "var(--text-primary)" }}>
+              <ol className="list-decimal list-inside space-y-2.5 leading-relaxed">
+                <li>
+                  Откройте{" "}
+                  <a
+                    href="https://t.me/BotFather"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold hover:underline"
+                    style={{ color: "var(--accent-soft-text)" }}
+                  >
+                    t.me/BotFather
+                  </a>
+                  , отправьте команду <code className="font-mono-code text-[13px] px-1.5 py-0.5 rounded" style={{ backgroundColor: "var(--bg-subtle)" }}>/newbot</code>, задайте имя и скопируйте токен бота.
+                </li>
+                <li>Откройте своего нового бота по ссылке из сообщения BotFather и нажмите кнопку Start.</li>
+                <li>Вставьте токен в Отклике и нажмите «Определить автоматически», чтобы подтянуть ваш Chat ID.</li>
+              </ol>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <a
+                  href="https://t.me/BotFather"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary h-9.5 px-4 rounded-xl text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                >
+                  <span>Открыть @BotFather</span>
+                  <ExternalLink size={14} strokeWidth={2} />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setTgGuideModalOpen(false)}
+                  className="btn-outline h-9.5 px-4 rounded-xl text-[13px] font-medium"
+                >
+                  Закрыть
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1014,7 +1206,8 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
       {/* Модалка редактирования ключей Gemini */}
       {geminiModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setGeminiModalOpen(false);
           }}

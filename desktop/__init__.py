@@ -1,4 +1,4 @@
-"""Настольный слой Отклик v4.0 (100% Python stdlib + ctypes Win32 API)."""
+"""Настольный слой Отклик v4.2 (pywebview / WebView2 + Win32 Tray + уведомления Windows)."""
 
 from __future__ import annotations
 
@@ -7,12 +7,36 @@ from desktop.autostart import (
     is_autostart_enabled,
     set_autostart_enabled,
 )
-from desktop.browser_window import open_app_window
+from desktop.browser_window import (
+    CLEAN_EDGE_APP_FLAGS,
+    NATIVE_WINDOW_GUI,
+    NATIVE_WINDOW_HEIGHT,
+    NATIVE_WINDOW_MIN_SIZE,
+    NATIVE_WINDOW_TITLE,
+    NATIVE_WINDOW_WIDTH,
+    NativeWebViewController,
+    OtklikJsApi,
+    build_chromium_app_command,
+    is_webview2_runtime_available,
+    open_app_window,
+    open_desktop_window,
+    select_window_backend,
+)
 from desktop.icon_gen import DEFAULT_ICON_SIZES, generate_otklik_icon
+from desktop.notifications import (
+    notify_collection_finished,
+    play_notification_sound,
+    register_tray_notifier,
+    send_desktop_notification,
+    unregister_tray_notifier,
+)
 from desktop.single_instance import (
+    IPC_SHOW_WINDOW_MSG,
     RuntimeInfo,
     SingleInstanceGuard,
     cleanup_stale_runtime,
+    get_ipc_window_name,
+    notify_existing_instance_show,
     probe_server_alive,
     read_runtime_info,
     remove_runtime_info,
@@ -31,26 +55,46 @@ from desktop.tray_app import (
 )
 
 __all__ = [
+    "CLEAN_EDGE_APP_FLAGS",
     "DEFAULT_ICON_SIZES",
+    "IPC_SHOW_WINDOW_MSG",
     "MENU_AUTOSTART",
     "MENU_EXIT",
     "MENU_OPEN",
     "MENU_OPEN_DATA",
     "MENU_RUN_NOW",
     "MENU_STATUS",
+    "NATIVE_WINDOW_GUI",
+    "NATIVE_WINDOW_HEIGHT",
+    "NATIVE_WINDOW_MIN_SIZE",
+    "NATIVE_WINDOW_TITLE",
+    "NATIVE_WINDOW_WIDTH",
     "DesktopTrayApp",
+    "NativeWebViewController",
+    "OtklikJsApi",
     "RuntimeInfo",
     "SingleInstanceGuard",
     "build_autostart_command",
+    "build_chromium_app_command",
     "build_tray_menu_items",
     "cleanup_stale_runtime",
     "generate_otklik_icon",
+    "get_ipc_window_name",
     "is_autostart_enabled",
+    "is_webview2_runtime_available",
+    "notify_collection_finished",
+    "notify_existing_instance_show",
     "open_app_window",
+    "open_desktop_window",
+    "play_notification_sound",
     "probe_server_alive",
     "read_runtime_info",
+    "register_tray_notifier",
     "remove_runtime_info",
     "run_desktop_app",
+    "select_window_backend",
+    "send_desktop_notification",
     "set_autostart_enabled",
+    "unregister_tray_notifier",
     "write_runtime_info",
 ]

@@ -31,6 +31,14 @@
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  aside,
+  main,
+  header,
+  section {
+    transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
   }
 
   button,
@@ -192,4 +200,63 @@ textarea::-webkit-resizer {
 
 .animate-fade-up {
   animation: fadeSlideUp 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Печатный лист резюме для сохранения в PDF через системный диалог печати */
+.resume-print-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 16mm 18mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111214 !important;
+    transition: none !important;
+  }
+
+  #root {
+    display: none !important;
+  }
+
+  .resume-print-sheet {
+    display: block !important;
+    background: #ffffff !important;
+    color: #111214 !important;
+    font-family: "Inter", "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.5;
+  }
+
+  .resume-print-sheet h1 {
+    font-size: 17pt;
+    font-weight: 700;
+    margin: 0 0 4pt 0;
+    color: #111214 !important;
+  }
+
+  .resume-print-sheet .resume-print-subtitle {
+    font-size: 10pt;
+    color: #4b5563 !important;
+    margin-bottom: 12pt;
+    padding-bottom: 8pt;
+    border-bottom: 1px solid #d1d5db;
+  }
+
+  .resume-print-sheet .resume-print-body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 10.5pt;
+    line-height: 1.55;
+    margin: 0;
+  }
 }

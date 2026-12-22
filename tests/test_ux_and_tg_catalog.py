@@ -342,7 +342,7 @@ def test_gui_single_button_background_ai_setup_progress_and_channels_api(
     # 1. Проверяем собранный бандл v3.0: загрузка резюме и подбор Telegram-каналов
     web_dist = Path(__file__).resolve().parent.parent / "job_radar" / "web_dist"
     bundle_js = "\n".join(p.read_text(encoding="utf-8") for p in (web_dist / "assets").glob("*.js"))
-    assert "Загрузить резюме" in bundle_js
+    assert ("Файл резюме" in bundle_js) or ("Загрузите ваше резюме" in bundle_js)
     assert "/api/ai-setup/start" in bundle_js
     assert "/api/tg-channels/start" in bundle_js
     assert "Подобрать под профиль" in bundle_js

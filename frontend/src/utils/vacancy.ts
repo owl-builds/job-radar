@@ -63,6 +63,11 @@ export function formatSourceLabel(source: string | undefined): string {
     rabota: "Работа.ру",
     remotive: "Remotive",
     remoteok: "RemoteOK",
+    arbeitnow: "Arbeitnow",
+    jobicy: "Jobicy",
+    weworkremotely: "WeWorkRemotely",
+    manual: "Вручную",
+    linkedin: "LinkedIn",
     telegram: "Telegram",
   };
   return map[s.toLowerCase()] || s;

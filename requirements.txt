@@ -12,3 +12,4 @@ openpyxl>=3.1.5
 gspread>=6.1.4
 google-auth>=2.35.0
 pypdf>=5.0.0
+pywebview>=5.0
