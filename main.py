@@ -1,4 +1,4 @@
-"""Точка входа CLI для Отклик (Otklik) v3.0.0.
+"""Точка входа CLI для Отклик (Otklik) v4.0.0.
 
 Примеры запуска:
   python main.py --gui                                 # Простое GUI-окно настройки, правки и запуска
@@ -131,7 +131,7 @@ def _run_import_resume(settings: RuntimeSettings, resume_path: Path, out_path: P
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Отклик (Otklik) v3.0.0 — Ищет подходящие вакансии. Пишет честные отклики."
+        description="Отклик (Otklik) v4.0.0 - Ищет подходящие вакансии. Пишет честные отклики."
     )
     parser.add_argument("--gui", action="store_true", help="Открыть GUI-окно настройки, редактирования и запуска")
     parser.add_argument("--setup", action="store_true", help="Консольный мастер быстрой настройки")
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rescore-borderline",
         action="store_true",
-        help="Переоценить пограничные вакансии (35 <= score < min_score, status='new') через актуальный движок v3.0 без отправки в Telegram",
+        help="Переоценить пограничные вакансии (35 <= score < min_score, status='new') через актуальный движок v4.0 без отправки в Telegram",
     )
     parser.add_argument("--min-border", type=int, default=35, help="Нижняя граница балла для --rescore-borderline (по умолчанию 35)")
     parser.add_argument("--check-config", action="store_true", help="Проверить корректность конфига и выйти")

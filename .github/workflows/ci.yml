@@ -1,4 +1,4 @@
-name: Otklik v3 CI
+name: Otklik v4 CI
 
 on:
   push:

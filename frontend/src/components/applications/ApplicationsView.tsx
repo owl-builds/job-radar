@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowUpRight,
   Bell,
+  Check,
   ChevronDown,
   Copy,
+  GraduationCap,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -12,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { UserVacancyStatus, VacancyItem } from "../../api/types";
+import type { InterviewPrepData, UserVacancyStatus, VacancyItem } from "../../api/types";
 import {
   buildVacancyMarkdownForAi,
   cleanDisplaySalary,
@@ -24,6 +28,7 @@ import {
   parseDeepAudit,
   pluralDaysRu,
 } from "../../utils/vacancy";
+import { formatInterviewPrepForCopy, parseInterviewPrep } from "../../utils/v4";
 
 export type AppsFilterPill = "all" | "applied" | "interview" | "offer" | "rejected" | "skipped";
 
@@ -82,12 +87,18 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [previewTab, setPreviewTab] = useState<"letter" | "followup">("letter");
+  const [previewTab, setPreviewTab] = useState<"letter" | "followup" | "interview">("letter");
 
   // Кэш напоминаний HR по ID вакансии
   const [followupMap, setFollowupMap] = useState<Record<number, string>>({});
   const [followupLoadingId, setFollowupLoadingId] = useState<number | null>(null);
   const [followupError, setFollowupError] = useState("");
+
+  // Кэш шпаргалок «К собеседованию» по ID вакансии
+  const [interviewPrepMap, setInterviewPrepMap] = useState<Record<number, InterviewPrepData>>({});
+  const [interviewSubTab, setInterviewSubTab] = useState<"qa" | "gaps">("qa");
+  const [interviewLoadingId, setInterviewLoadingId] = useState<number | null>(null);
+  const [interviewError, setInterviewError] = useState("");
 
   useEffect(() => {
     setFilterPill(initialFilter);
@@ -156,6 +167,71 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   const currentFollowupText = selectedVac
     ? (followupMap[selectedVac.id] ?? defaultFollowupTemplate)
     : "";
+
+  const currentInterviewPrep = useMemo<InterviewPrepData | null>(() => {
+    if (!selectedVac) return null;
+    if (interviewPrepMap[selectedVac.id]) return interviewPrepMap[selectedVac.id];
+    return parseInterviewPrep(selectedVac.interview_prep);
+  }, [selectedVac, interviewPrepMap]);
+
+  const handleCopySummary = async (vac: VacancyItem | null = selectedVac) => {
+    if (!vac) return;
+    const md = buildVacancyMarkdownForAi(
+      vac,
+      parseDeepAudit(vac.deep_audit_json),
+      vac.cover_letter || "",
+    );
+    const ok = await copyToClipboard(md);
+    onNotify(ok ? "Сводка скопирована" : "Ошибка копирования", ok ? "success" : "error");
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key.toLowerCase() === "c" && selectedVac) {
+        e.preventDefault();
+        void handleCopySummary(selectedVac);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedVac]);
+
+  const handleGenerateInterviewPrep = async (vac: VacancyItem, force = false) => {
+    setSelectedId(vac.id);
+    setPreviewTab("interview");
+    setInterviewError("");
+    setInterviewLoadingId(vac.id);
+    try {
+      const res = await api.generateInterviewPrep({
+        vacancy_id: vac.id,
+        profile_id: profileId,
+        force,
+        regenerate: force,
+      });
+      setInterviewPrepMap((prev) => ({ ...prev, [vac.id]: res.prep }));
+      if (res.vacancy) {
+        setItems((prev) => prev.map((it) => (it.id === vac.id ? res.vacancy! : it)));
+      }
+      onNotify(force ? "Разбор к собеседованию обновлён" : "Шпаргалка к собеседованию готова", "success");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Не удалось подготовить разбор к собеседованию";
+      setInterviewError(msg);
+      onNotify(msg, "error");
+    } finally {
+      setInterviewLoadingId(null);
+    }
+  };
 
   const handleStatusChange = async (vac: VacancyItem, nextStatus: UserVacancyStatus) => {
     if (vac.user_status === nextStatus) return;
@@ -351,6 +427,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     setSelectedId(vac.id);
                     if (vac.user_status === "irrelevant") setPreviewTab("letter");
                     setFollowupError("");
+                    setInterviewError("");
                   }}
                   className="px-10 py-5 flex items-start justify-between gap-5 cursor-pointer transition-colors relative"
                   style={{
@@ -525,26 +602,18 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={async () => {
-                    const md = buildVacancyMarkdownForAi(
-                      selectedVac,
-                      parseDeepAudit(selectedVac.deep_audit_json),
-                      selectedVac.cover_letter || "",
-                    );
-                    const ok = await copyToClipboard(md);
-                    onNotify(ok ? "Скопировано для ИИ" : "Ошибка копирования", ok ? "success" : "error");
-                  }}
+                  onClick={() => void handleCopySummary(selectedVac)}
                   className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
                 >
                   <Sparkles size={13.5} strokeWidth={1.85} />
-                  <span>Скопировать для ИИ</span>
+                  <span>Скопировать сводку</span>
                 </button>
               </div>
 
-              {/* Сегментированный переключатель: Отправленное письмо | Напомнить HR */}
+              {/* Сегментированный переключатель: Отправленное письмо | Напомнить HR | К собеседованию */}
               {selectedVac.user_status !== "irrelevant" && (
                 <div
-                  className="grid grid-cols-2 gap-1 p-1 rounded-xl border shrink-0"
+                  className="flex items-center gap-1 p-1 rounded-xl border shrink-0"
                   style={{
                     backgroundColor: "var(--bg-subtle)",
                     borderColor: "var(--border-hairline)",
@@ -554,7 +623,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     type="button"
                     data-preview-tab="letter"
                     onClick={() => setPreviewTab("letter")}
-                    className="h-8.5 rounded-lg text-[13px] font-medium transition-all"
+                    className="flex-auto h-8.5 px-2 rounded-lg text-[12px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center"
                     style={
                       previewTab === "letter"
                         ? {
@@ -572,7 +641,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     type="button"
                     data-preview-tab="followup"
                     onClick={() => setPreviewTab("followup")}
-                    className="h-8.5 rounded-lg text-[13px] font-medium transition-all inline-flex items-center justify-center gap-1.5"
+                    className="flex-auto h-8.5 px-2 rounded-lg text-[12px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center gap-1"
                     style={
                       previewTab === "followup"
                         ? {
@@ -584,8 +653,27 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                         : { color: "var(--text-secondary)" }
                     }
                   >
-                    <Bell size={13} strokeWidth={2} />
+                    <Bell size={12} strokeWidth={2} className="shrink-0" />
                     <span>Напомнить HR</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-tab="interview"
+                    onClick={() => setPreviewTab("interview")}
+                    className="flex-auto h-8.5 px-2 rounded-lg text-[12px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center gap-1"
+                    style={
+                      previewTab === "interview"
+                        ? {
+                            backgroundColor: "var(--bg-surface)",
+                            color: "var(--accent-soft-text)",
+                            boxShadow: "var(--shadow-card)",
+                            fontWeight: 600,
+                          }
+                        : { color: "var(--text-secondary)" }
+                    }
+                  >
+                    <GraduationCap size={12.5} strokeWidth={2} className="shrink-0" />
+                    <span>К собеседованию</span>
                   </button>
                 </div>
               )}
@@ -704,6 +792,386 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     <Copy size={15.5} strokeWidth={1.9} />
                     <span>Скопировать напоминание</span>
                   </button>
+                </div>
+              )}
+
+              {/* Вкладка 3: К собеседованию */}
+              {previewTab === "interview" && selectedVac.user_status !== "irrelevant" && (
+                <div data-testid="interview-prep-card" className="flex-1 min-h-0 flex flex-col gap-3">
+                  {!currentInterviewPrep ? (
+                    interviewLoadingId === selectedVac.id ? (
+                      <div
+                        className="flex-1 min-h-0 rounded-xl border p-5 flex flex-col justify-center gap-3.5 animate-pulse"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                        }}
+                      >
+                        <div
+                          className="flex items-center justify-center gap-2 text-[13.5px] font-medium"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <Loader2 size={15} strokeWidth={2} className="animate-spin" />
+                          <span>Готовлю разбор к собеседованию...</span>
+                        </div>
+                        <div className="space-y-2.5 pt-1">
+                          <div className="h-3.5 w-full rounded-md" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                          <div className="h-3.5 w-5/6 rounded-md" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                          <div className="h-3.5 w-2/3 rounded-md" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className="flex-1 min-h-0 rounded-xl border p-5 flex flex-col items-center justify-center text-center gap-3.5"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                        }}
+                      >
+                        <div
+                          className="w-11 h-11 rounded-2xl border flex items-center justify-center"
+                          style={{
+                            backgroundColor: "var(--accent-soft)",
+                            borderColor: "var(--accent-soft-border)",
+                            color: "var(--accent-soft-text)",
+                          }}
+                        >
+                          <GraduationCap size={20} strokeWidth={1.9} />
+                        </div>
+                        <div className="space-y-1 max-w-[340px]">
+                          <div className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                            Шпаргалка к собеседованию
+                          </div>
+                          <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                            Соберём вероятные вопросы интервьюера, честные ответы по вашему опыту, узкие места и
+                            сильные вопросы для HR.
+                          </p>
+                        </div>
+
+                        {interviewError && (
+                          <div
+                            className="w-full rounded-lg border px-3 py-2 text-[12.5px] text-left flex items-start gap-2"
+                            style={{
+                              backgroundColor: "var(--status-danger-bg)",
+                              borderColor: "var(--status-danger-border)",
+                              color: "var(--status-danger)",
+                            }}
+                          >
+                            <AlertCircle size={14} strokeWidth={2} className="shrink-0 mt-0.5" />
+                            <span>{interviewError}</span>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          data-testid="btn-generate-interview-prep"
+                          onClick={() => void handleGenerateInterviewPrep(selectedVac, false)}
+                          disabled={interviewLoadingId === selectedVac.id}
+                          className="btn-primary w-full h-11 px-4 rounded-xl text-[14px] font-semibold inline-flex items-center justify-center gap-2"
+                        >
+                          <Sparkles size={15} strokeWidth={1.9} />
+                          <span>Подготовить разбор к собеседованию</span>
+                        </button>
+                      </div>
+                    )
+                  ) : (
+                    <>
+                      {/* Мини-шапка с кнопкой Обновить + полноширинный переключатель без обрезания */}
+                      <div className="space-y-2 shrink-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                            Шпаргалка к собеседованию
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="btn-refresh-interview-prep"
+                            onClick={() => void handleGenerateInterviewPrep(selectedVac, true)}
+                            disabled={interviewLoadingId === selectedVac.id}
+                            className="text-[12.5px] font-medium inline-flex items-center gap-1 shrink-0 hover:underline"
+                            style={{ color: "var(--accent-soft-text)" }}
+                            title="Обновить шпаргалку"
+                          >
+                            {interviewLoadingId === selectedVac.id ? (
+                              <Loader2 size={12.5} strokeWidth={2} className="animate-spin" />
+                            ) : (
+                              <RefreshCw size={12.5} strokeWidth={1.9} />
+                            )}
+                            <span>Обновить</span>
+                          </button>
+                        </div>
+
+                        <div
+                          className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border"
+                          style={{
+                            backgroundColor: "var(--bg-subtle)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            data-interview-subtab="qa"
+                            onClick={() => setInterviewSubTab("qa")}
+                            className="h-7.5 px-2 rounded-md text-[12px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center"
+                            style={
+                              interviewSubTab === "qa"
+                                ? {
+                                    backgroundColor: "var(--bg-surface)",
+                                    color: "var(--accent-soft-text)",
+                                    boxShadow: "var(--shadow-card)",
+                                    fontWeight: 600,
+                                  }
+                                : { color: "var(--text-secondary)" }
+                            }
+                          >
+                            Вопросы и честные ответы
+                          </button>
+                          <button
+                            type="button"
+                            data-interview-subtab="gaps"
+                            onClick={() => setInterviewSubTab("gaps")}
+                            className="h-7.5 px-2 rounded-md text-[12px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center"
+                            style={
+                              interviewSubTab === "gaps"
+                                ? {
+                                    backgroundColor: "var(--bg-surface)",
+                                    color: "var(--accent-soft-text)",
+                                    boxShadow: "var(--shadow-card)",
+                                    fontWeight: 600,
+                                  }
+                                : { color: "var(--text-secondary)" }
+                            }
+                          >
+                            Узкие места и вопросы HR
+                          </button>
+                        </div>
+                      </div>
+
+                      {interviewError && (
+                        <div
+                          className="rounded-lg border px-3 py-2 text-[12.5px] shrink-0"
+                          style={{
+                            backgroundColor: "var(--status-danger-bg)",
+                            borderColor: "var(--status-danger-border)",
+                            color: "var(--status-danger)",
+                          }}
+                        >
+                          {interviewError}
+                        </div>
+                      )}
+
+                      {/* Единая прокручиваемая область разбора (без переполнения карточки!) */}
+                      <div className="flex-1 min-h-0 overflow-y-auto visible-scroll space-y-2.5 pr-0.5 pb-4">
+                        {interviewSubTab === "qa" ? (
+                          <>
+                            {currentInterviewPrep.summary && (
+                              <div
+                                className="rounded-xl border px-3.5 py-2.5 text-[13px] leading-relaxed"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderColor: "var(--accent-soft-border)",
+                                  color: "var(--accent-soft-text)",
+                                }}
+                              >
+                                {currentInterviewPrep.summary}
+                              </div>
+                            )}
+
+                            {currentInterviewPrep.questions_and_answers.length > 0 ? (
+                              currentInterviewPrep.questions_and_answers.map((item, idx) => (
+                                <div
+                                  key={idx}
+                                  className="rounded-xl border p-3.5 space-y-1.5"
+                                  style={{
+                                    backgroundColor: "var(--bg-letter)",
+                                    borderColor: "var(--border-hairline)",
+                                  }}
+                                >
+                                  <div
+                                    className="text-[13.5px] font-semibold leading-snug"
+                                    style={{ color: "var(--text-primary)" }}
+                                  >
+                                    {idx + 1}. {item.question}
+                                  </div>
+                                  {item.honest_answer && (
+                                    <p
+                                      className="text-[13px] leading-[1.54] whitespace-pre-wrap"
+                                      style={{ color: "var(--text-secondary)" }}
+                                    >
+                                      {item.honest_answer}
+                                    </p>
+                                  )}
+                                  {item.focus_point && (
+                                    <div
+                                      className="pt-0.5 flex items-start gap-1.5 text-[12px] font-medium"
+                                      style={{ color: "var(--status-high)" }}
+                                    >
+                                      <Check size={12.5} strokeWidth={2.4} className="shrink-0 mt-0.5" />
+                                      <span>{item.focus_point}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              ))
+                            ) : (
+                              <div
+                                className="rounded-xl border p-4 text-[13px] text-center"
+                                style={{
+                                  backgroundColor: "var(--bg-letter)",
+                                  borderColor: "var(--border-hairline)",
+                                  color: "var(--text-muted)",
+                                }}
+                              >
+                                Список вопросов пуст. Нажмите «Обновить», чтобы пересобрать разбор.
+                              </div>
+                            )}
+
+                            {currentInterviewPrep.talking_points.length > 0 && (
+                              <div
+                                className="rounded-xl border p-3.5 space-y-1.5"
+                                style={{
+                                  backgroundColor: "var(--card-pro-bg)",
+                                  borderColor: "var(--card-pro-border)",
+                                }}
+                              >
+                                <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                                  Что подсветить из вашего опыта
+                                </div>
+                                <ul className="space-y-1.5 text-[13px] leading-[1.48]" style={{ color: "var(--text-primary)" }}>
+                                  {currentInterviewPrep.talking_points.map((pt, i) => (
+                                    <li key={i} className="flex items-start gap-2">
+                                      <Check
+                                        size={13.5}
+                                        strokeWidth={2.3}
+                                        className="shrink-0 mt-[3px]"
+                                        style={{ color: "var(--status-high)" }}
+                                      />
+                                      <span>{pt}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            {currentInterviewPrep.test_task_tips &&
+                              currentInterviewPrep.test_task_tips.length > 0 && (
+                                <div
+                                  className="rounded-xl border p-3.5 space-y-1.5"
+                                  style={{
+                                    backgroundColor: "var(--bg-letter)",
+                                    borderColor: "var(--border-hairline)",
+                                  }}
+                                >
+                                  <div className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                                    Если предложат тестовое задание
+                                  </div>
+                                  <ul
+                                    className="space-y-1.5 text-[13px] leading-[1.48]"
+                                    style={{ color: "var(--text-secondary)" }}
+                                  >
+                                    {currentInterviewPrep.test_task_tips.map((tip, i) => (
+                                      <li key={i} className="flex items-start gap-2">
+                                        <Check
+                                          size={13.5}
+                                          strokeWidth={2.2}
+                                          className="shrink-0 mt-[3px]"
+                                          style={{ color: "var(--accent-soft-text)" }}
+                                        />
+                                        <span>{tip}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                          </>
+                        ) : (
+                          <>
+                            <div
+                              className="rounded-xl border p-3.5 space-y-2"
+                              style={{
+                                backgroundColor: "var(--card-caution-bg)",
+                                borderColor: "var(--card-caution-border)",
+                              }}
+                            >
+                              <div className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                                Узкие места и честные ответы
+                              </div>
+                              {currentInterviewPrep.weak_spots.length > 0 ? (
+                                <ul className="space-y-2 text-[13px] leading-[1.5]">
+                                  {currentInterviewPrep.weak_spots.map((gap, i) => (
+                                    <li key={i} className="flex items-start gap-2">
+                                      <AlertTriangle
+                                        size={14}
+                                        strokeWidth={2}
+                                        className="shrink-0 mt-[3px]"
+                                        style={{ color: "var(--status-mid)" }}
+                                      />
+                                      <div style={{ color: "var(--text-primary)" }}>
+                                        {gap.topic && gap.topic !== gap.advice && (
+                                          <span className="font-semibold">{gap.topic}: </span>
+                                        )}
+                                        <span>{gap.advice}</span>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>
+                                  Явных пробелов по требованиям вакансии не выделено.
+                                </p>
+                              )}
+                            </div>
+
+                            <div
+                              className="rounded-xl border p-3.5 space-y-2"
+                              style={{
+                                backgroundColor: "var(--bg-letter)",
+                                borderColor: "var(--border-hairline)",
+                              }}
+                            >
+                              <div className="text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                                Вопросы для HR и команды
+                              </div>
+                              {currentInterviewPrep.questions_for_hr.length > 0 ? (
+                                <ol
+                                  className="space-y-2 text-[13px] leading-[1.5]"
+                                  style={{ color: "var(--text-primary)" }}
+                                >
+                                  {currentInterviewPrep.questions_for_hr.map((q, idx) => (
+                                    <li key={idx} className="flex items-start gap-2">
+                                      <span
+                                        className="font-semibold tabular-nums shrink-0"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {idx + 1}.
+                                      </span>
+                                      <span>{q}</span>
+                                    </li>
+                                  ))}
+                                </ol>
+                              ) : (
+                                <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>
+                                  Вопросы появятся после обновления разбора.
+                                </p>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="btn-copy-interview-prep"
+                        onClick={async () => {
+                          const txt = formatInterviewPrepForCopy(selectedVac, currentInterviewPrep);
+                          const ok = await copyToClipboard(txt);
+                          onNotify(ok ? "Шпаргалка скопирована в буфер" : "Ошибка копирования", ok ? "success" : "error");
+                        }}
+                        className="btn-primary w-full h-10.5 px-4 rounded-xl text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0"
+                      >
+                        <Copy size={15} strokeWidth={1.9} />
+                        <span>Скопировать шпаргалку</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>

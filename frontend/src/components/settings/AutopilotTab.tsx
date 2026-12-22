@@ -38,7 +38,7 @@ const SOURCE_BADGE: Record<string, { abbr: string; bg: string; fg: string; title
   zarplata: { abbr: "З", bg: "#EAB308", fg: "#111827", title: "Зарплата.ру" },
   telegram: { abbr: "TG", bg: "#0EA5E9", fg: "#FFFFFF", title: "Telegram-каналы" },
   habr: { abbr: "Х", bg: "#475569", fg: "#FFFFFF", title: "Хабр Карьера" },
-  getmatch: { abbr: "GM", bg: "#1E293B", fg: "#FFFFFF", title: "Getmatch" },
+  getmatch: { abbr: "GM", bg: "#334155", fg: "#FFFFFF", title: "Getmatch" },
   geekjob: { abbr: "GJ", bg: "#6366F1", fg: "#FFFFFF", title: "Geekjob" },
   rabota: { abbr: "Р", bg: "#2563EB", fg: "#FFFFFF", title: "Работа.ру" },
   remotive: { abbr: "RM", bg: "#0D9488", fg: "#FFFFFF", title: "Remotive (EN)" },
@@ -543,8 +543,12 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
-                    className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-[11px] font-bold"
-                    style={{ backgroundColor: badge.bg, color: badge.fg }}
+                    className="w-7 h-7 rounded-full border shrink-0 flex items-center justify-center text-[11px] font-bold"
+                    style={{
+                      backgroundColor: badge.bg,
+                      color: badge.fg,
+                      borderColor: "var(--border-hairline)",
+                    }}
                   >
                     {badge.abbr}
                   </span>

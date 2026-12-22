@@ -30,10 +30,13 @@ class LLMCallResult:
 
 
 def extract_json_text(raw: str) -> str:
-    """Аккуратно извлекает JSON-объект или массив из ответа LLM (снимает markdown-обёртки)."""
+    """Аккуратно извлекает JSON-объект или массив из ответа LLM (снимает <think> и markdown-обёртки)."""
     text = (raw or "").strip()
     if not text:
         return ""
+    text = re.sub(r"<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?</(?:think|thought|reasoning)>", "", text, flags=re.IGNORECASE).strip()
+    if "</think>" in text.lower():
+        text = re.split(r"</think>", text, flags=re.IGNORECASE)[-1].strip()
     fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
     if fenced:
         text = fenced.group(1).strip()
@@ -45,6 +48,17 @@ def extract_json_text(raw: str) -> str:
     if start != -1 and end > start:
         return text[start : end + 1]
     return text
+
+
+ALLOWED_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+def _is_gemini_endpoint(provider_or_name: str, base_url: str = "") -> bool:
+    """Возвращает True, если провайдер или URL относится напрямую к Google Gemini API."""
+    url_low = (base_url or "").strip().lower()
+    if "generativelanguage.googleapis.com" in url_low:
+        return True
+    return infer_provider_kind(provider_or_name, base_url) == "gemini"
 
 
 class BaseLLMProvider(ABC):
@@ -65,6 +79,11 @@ class BaseLLMProvider(ABC):
     @property
     def current_api_key(self) -> str:
         return (self.api_key or "").strip()
+
+    def reset_rate_limit_window(self) -> None:
+        """Сбрасывает таймер RPM-лимитера для мгновенного 413-fallback без ожидания."""
+        with self._lock:
+            self._last_call_ts = 0.0
 
     def _wait_rate_limit(self) -> None:
         rpm = self.config.rpm_limit
@@ -114,8 +133,8 @@ class GeminiProvider(BaseLLMProvider):
     """Провайдер Google Gemini через официальный SDK google-genai с ротацией ключей."""
 
     def __init__(self, config: LLMProviderConfig, api_key: str) -> None:
-        if config.model != "gemini-3.5-flash-lite":
-            config = config.model_copy(update={"model": "gemini-3.5-flash-lite"})
+        if config.model != ALLOWED_GEMINI_MODEL:
+            config = config.model_copy(update={"model": ALLOWED_GEMINI_MODEL})
         super().__init__(config, api_key)
         from google.genai import types
 
@@ -146,18 +165,20 @@ class GeminiProvider(BaseLLMProvider):
 
     def rotate_key(self) -> bool:
         """Переключает на следующий ключ по кругу. Возвращает False, если ключ один."""
-        if len(self._keys) <= 1:
-            return False
-        self._key_idx = (self._key_idx + 1) % len(self._keys)
-        return True
+        with self._lock:
+            if len(self._keys) <= 1:
+                return False
+            self._key_idx = (self._key_idx + 1) % len(self._keys)
+            return True
 
     def _get_client(self, idx: int) -> Any:
-        if idx not in self._clients:
-            from google import genai
+        with self._lock:
+            if idx not in self._clients:
+                from google import genai
 
-            key = self._keys[idx] if idx < len(self._keys) else self.api_key
-            self._clients[idx] = genai.Client(api_key=key, http_options=self._http_opts)
-        return self._clients[idx]
+                key = self._keys[idx] if idx < len(self._keys) else self.api_key
+                self._clients[idx] = genai.Client(api_key=key, http_options=self._http_opts)
+            return self._clients[idx]
 
     def clone_for_model(
         self,
@@ -170,7 +191,7 @@ class GeminiProvider(BaseLLMProvider):
         from google.genai import types
 
         updates: dict[str, Any] = {
-            "model": "gemini-3.5-flash-lite",
+            "model": ALLOWED_GEMINI_MODEL,
             "max_retries": max_retries,
             "entry_id": f"{self.config.entry_id or 'primary'}_sibling",
         }
@@ -200,7 +221,7 @@ class GeminiProvider(BaseLLMProvider):
         self._wait_rate_limit()
         client = self._get_client(self._key_idx)
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model=ALLOWED_GEMINI_MODEL,
             contents=user_prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
@@ -215,7 +236,7 @@ class GeminiProvider(BaseLLMProvider):
         out_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
         return LLMCallResult(
             raw_text=raw,
-            model="gemini-3.5-flash-lite",
+            model=ALLOWED_GEMINI_MODEL,
             provider="gemini",
             input_tokens=in_tok,
             output_tokens=out_tok,
@@ -226,6 +247,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     """Провайдер для OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Together и любых OpenAI-совместимых API."""
 
     def __init__(self, config: LLMProviderConfig, api_key: str) -> None:
+        if _is_gemini_endpoint(config.provider_name or config.provider, config.base_url):
+            if config.model != ALLOWED_GEMINI_MODEL:
+                config = config.model_copy(update={"model": ALLOWED_GEMINI_MODEL})
         super().__init__(config, api_key)
         from openai import OpenAI
 
@@ -246,8 +270,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         temperature: float | None = None,
         max_retries: int = 1,
     ) -> BaseLLMProvider | None:
+        effective_model = (
+            ALLOWED_GEMINI_MODEL
+            if _is_gemini_endpoint(self.config.provider_name or self.config.provider, self.config.base_url)
+            else model
+        )
         updates: dict[str, Any] = {
-            "model": model,
+            "model": effective_model,
             "max_retries": max_retries,
             "entry_id": f"{self.config.entry_id or 'primary'}_auto_model",
         }
@@ -261,6 +290,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
     def complete_json(self, system_prompt: str, user_prompt: str) -> LLMCallResult:
         self._wait_rate_limit()
+        effective_model = (
+            ALLOWED_GEMINI_MODEL
+            if _is_gemini_endpoint(self.config.provider_name or self.config.provider, self.config.base_url)
+            else self.config.model
+        )
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -268,7 +302,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         out_budget = 1200 if (len(system_prompt) + len(user_prompt)) <= 6800 else 2048
         try:
             resp = self._client.chat.completions.create(
-                model=self.config.model,
+                model=effective_model,
                 messages=messages,
                 temperature=self.config.temperature,
                 max_tokens=out_budget,
@@ -278,7 +312,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             err_low = str(exc).lower()
             if "response_format" in err_low:
                 resp = self._client.chat.completions.create(
-                    model=self.config.model,
+                    model=effective_model,
                     messages=messages,
                     temperature=self.config.temperature,
                     max_tokens=out_budget,
@@ -294,7 +328,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         out_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
         return LLMCallResult(
             raw_text=content,
-            model=self.config.model,
+            model=effective_model,
             provider=self.config.provider_name or "openai_compatible",
             input_tokens=in_tok,
             output_tokens=out_tok,
@@ -405,9 +439,9 @@ def test_llm_connection(
     timeout_sec: float = 12.0,
 ) -> dict[str, Any]:
     """Выполняет короткую проверку подключения к указанной модели ('Ответь одним словом: OK')."""
-    kind = infer_provider_kind(provider, base_url)
+    kind = "gemini" if _is_gemini_endpoint(provider, base_url) else infer_provider_kind(provider, base_url)
     clean_model = (
-        "gemini-3.5-flash-lite"
+        ALLOWED_GEMINI_MODEL
         if kind == "gemini"
         else ((model or "").strip() or default_model_for_provider(kind))
     )
@@ -439,20 +473,33 @@ def test_llm_connection(
             from google import genai
             from google.genai import types
 
-            try:
-                client = genai.Client(
-                    api_key=clean_key,
-                    http_options=types.HttpOptions(timeout=int(timeout_sec * 1000)),
-                )
-            except Exception:
-                client = genai.Client(api_key=clean_key)
+            keys_to_try = raw_keys if raw_keys else [clean_key]
+            last_gem_exc: Exception | None = None
+            reply = ""
+            for k_cand in keys_to_try:
+                try:
+                    try:
+                        client = genai.Client(
+                            api_key=k_cand,
+                            http_options=types.HttpOptions(timeout=int(timeout_sec * 1000)),
+                        )
+                    except Exception:
+                        client = genai.Client(api_key=k_cand)
 
-            resp = client.models.generate_content(
-                model=clean_model,
-                contents=prompt,
-                config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=16),
-            )
-            reply = (getattr(resp, "text", None) or "").strip()
+                    resp = client.models.generate_content(
+                        model=ALLOWED_GEMINI_MODEL,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=16),
+                    )
+                    reply = (getattr(resp, "text", None) or "").strip()
+                    last_gem_exc = None
+                    break
+                except Exception as g_exc:
+                    last_gem_exc = g_exc
+                    if "402" in str(g_exc) or "payment required" in str(g_exc).lower():
+                        break
+            if last_gem_exc is not None:
+                raise last_gem_exc
         else:
             from openai import OpenAI
 

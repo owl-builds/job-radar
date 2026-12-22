@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-job-radar"
-version = "3.0.0"
-description = "Отклик (Otklik) — ищет подходящие вакансии и пишет честные отклики: локальный Web UI v3, 10 источников, 2-фазный скоринг и аудит работодателя, Anti-AI-Marker валидатор писем и 3-контурное самообучение"
+version = "4.0.0"
+description = "Отклик (Otklik) v4.0 — настольный карьерный помощник с Windows Tray, аналитикой рынка, дедупликацией 10 площадок, шпаргалкой к собеседованию и честным генератором писем без ИИ-клише"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -36,7 +36,7 @@ dev = [
 job-radar = "main:main"
 
 [tool.setuptools.packages.find]
-include = ["job_radar*"]
+include = ["job_radar*", "desktop*"]
 
 [tool.ruff]
 line-length = 110

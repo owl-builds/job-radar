@@ -1,5 +1,5 @@
-# Конфигурация Отклик (Otklik) v3.0.0
-# Скопируй этот файл в config.yaml (он добавлен в .gitignore) или запусти start_setup.bat для настройки в браузере.
+# Конфигурация Отклик (Otklik) v4.0.0
+# Скопируй этот файл в config.yaml (он добавлен в .gitignore) или запусти Otklik_App.bat / start_setup.bat для настройки в браузере.
 
 version: 2
 tz_offset_hours: 3
@@ -39,7 +39,7 @@ llm:
 
 # Сетевые настройки парсеров
 http:
-  user_agent: "Otklik/3.0"
+  user_agent: "Otklik/4.0"
   timeout_sec: 15
   max_workers: 6                      # Параллельный сбор источников
   per_host_delay_sec: 0.25            # Вежливая пауза между запросами на один домен

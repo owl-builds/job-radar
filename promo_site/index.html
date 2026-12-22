@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Отклик v4.0 - поиск работы без мусора, фейков и рутины</title>
+  <meta name="description" content="Локальное настольное приложение для поиска работы в любой профессии: сбор с 10 площадок, детектор скрытого офиса, рыночная аналитика и честные письма без ИИ-штампов.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='8' width='11' height='11' rx='3.2' fill='%2394A3B8' fill-opacity='0.55'/%3E%3Crect x='9' y='4' width='11' height='11' rx='3.2' fill='%232563EB'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("otklik_promo_theme");
+        var theme = saved === "dark" || saved === "light"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand-link" aria-label="Отклик - наверх">
+        <span class="logo-mark" aria-hidden="true">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="8" width="11" height="11" rx="3.2" fill="#94A3B8" fill-opacity="0.48"></rect>
+            <rect x="9" y="4" width="11" height="11" rx="3.2" fill="#2563EB"></rect>
+          </svg>
+        </span>
+        <span class="brand-name">Отклик</span>
+        <span class="version-pill">v4.0</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Разделы сайта">
+        <a href="#demo">Тренажёр</a>
+        <a href="#differences">Отличия</a>
+        <a href="#start">Как начать</a>
+        <a href="#faq">Вопросы</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="theme-toggle" role="group" aria-label="Переключение темы оформления" data-testid="theme-toggle">
+          <button type="button" class="theme-btn" data-theme-btn="light" aria-pressed="true" aria-label="Дневная тема">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <span class="theme-btn-text">День</span>
+          </button>
+          <button type="button" class="theme-btn" data-theme-btn="dark" aria-pressed="false" aria-label="Ночная тема">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+            <span class="theme-btn-text">Ночь</span>
+          </button>
+        </div>
+
+        <a href="#start" class="btn btn-primary btn-header">Скачать</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Первый экран + живой тренажёр Отклик v4.0 -->
+    <section id="demo" class="hero-stage">
+      <div class="container">
+        <div class="hero-header">
+          <div class="hero-copy">
+            <span class="hero-eyebrow">
+              <span class="live-dot" aria-hidden="true"></span>
+              Настольное приложение для любой профессии · 0 руб/мес · Локально на ПК
+            </span>
+            <h1 class="hero-title">Поиск работы без мусора, фейков и рутины</h1>
+            <p class="hero-lead">
+              Собирает вакансии с 10 площадок, находит скрытый офис под видом удалёнки, считает рыночные вилки и пишет живые отклики строго по вашему резюме.
+            </p>
+          </div>
+
+          <div class="hero-cta-col">
+            <div class="hero-cta-row">
+              <a href="#start" class="btn btn-primary btn-hero">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                Скачать Отклик бесплатно
+              </a>
+              <a href="#demo-window" class="btn btn-outline btn-hero">Попробовать ниже</a>
+            </div>
+            <p class="hero-trust">Резюме и база хранятся только в SQLite на вашем компьютере</p>
+          </div>
+        </div>
+
+        <!-- Переключатель 4 профессий -->
+        <div class="role-dock-bar">
+          <div class="role-dock-left">
+            <span class="role-dock-label">Пример профессии:</span>
+            <div id="role-dock" class="role-dock" role="tablist" aria-label="Выбор профессии для тренажёра"></div>
+          </div>
+          <div id="role-dock-hint" class="role-dock-hint">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M12 16v-4M12 8h.01"></path>
+            </svg>
+            <span>Кликайте по вакансиям, вкладкам и правьте письмо</span>
+          </div>
+        </div>
+
+        <!-- Встроенная живая копия Отклик v4.0 -->
+        <div id="demo-window" class="demo-window" aria-label="Интерактивный тренажёр Отклик v4.0">
+          <div class="demo-titlebar">
+            <div class="titlebar-left">
+              <span class="window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span class="titlebar-sep" aria-hidden="true"></span>
+              <span class="logo-mark logo-mark-sm" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <rect x="3" y="8" width="11" height="11" rx="3.2" fill="#94A3B8" fill-opacity="0.48"></rect>
+                  <rect x="9" y="4" width="11" height="11" rx="3.2" fill="#2563EB"></rect>
+                </svg>
+              </span>
+              <span class="titlebar-brand">Отклик</span>
+              <span class="titlebar-ver">v4.0</span>
+            </div>
+
+            <div class="titlebar-center">
+              <span class="sandbox-pill">
+                <span class="live-dot" aria-hidden="true"></span>
+                Живой тренажёр без установки
+              </span>
+            </div>
+
+            <div class="titlebar-right">
+              <div class="progress-wrap" aria-live="polite">
+                <span id="demo-progress-text">Разобрано: 0 из 3</span>
+                <span class="progress-track" aria-hidden="true">
+                  <span id="demo-progress-fill" class="progress-fill"></span>
+                </span>
+              </div>
+              <button type="button" id="btn-reset-demo" class="btn btn-outline btn-reset-demo is-quiet" title="Вернуть все вакансии этой профессии">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                  <path d="M3 3v5h5"></path>
+                </svg>
+                <span>Сбросить</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="demo-body" class="demo-body" data-mobile-pane="details">
+            <!-- Левая колонка: очередь вакансий -->
+            <aside class="demo-sidebar" aria-label="Очередь входящих вакансий">
+              <div class="sidebar-head">
+                <span class="sidebar-head-title">
+                  Входящие
+                  <span id="sidebar-pending-count" class="sidebar-count-pill">3</span>
+                </span>
+                <span class="sidebar-sort">По совпадению</span>
+              </div>
+              <div id="vacancy-list" class="vacancy-list"></div>
+              <div class="sidebar-foot">
+                <div class="autopilot-pill">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+                    <path d="m9 12 2 2 4-4"></path>
+                  </svg>
+                  <span>10 площадок · фильтр скрытого офиса</span>
+                </div>
+              </div>
+            </aside>
+
+            <!-- Мобильный переключатель режимов (виден на < 640px) -->
+            <div id="mobile-pane-switch" class="mobile-pane-switch" role="tablist" aria-label="Раздел карточки вакансии">
+              <button type="button" class="mobile-pane-btn" data-mobile-pane-btn="details" role="tab" aria-selected="true">
+                Разбор вакансии
+              </button>
+              <button type="button" class="mobile-pane-btn" data-mobile-pane-btn="letter" role="tab" aria-selected="false">
+                Письмо <span id="mobile-guard-dot" class="tab-dot" aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <!-- Центральная колонка: разбор вакансии -->
+            <section id="demo-center" class="demo-center" aria-label="Разбор выбранной вакансии"></section>
+
+            <!-- Правая колонка: живая студия письма -->
+            <section id="demo-studio-wrap" class="demo-studio-wrap" aria-label="Редактор письма отклика"></section>
+
+            <!-- Экран завершения разбора (скрыт пока есть активная вакансия) -->
+            <section id="demo-empty" class="empty-state" hidden aria-live="polite"></section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Блок отличий от автоспамеров -->
+    <section id="differences" class="section section-alt">
+      <div class="container-narrow">
+        <div class="section-head">
+          <p class="section-kicker">Честный подход вместо массовой рассылки</p>
+          <h2 class="section-title">Чем Отклик отличается от автоспамеров откликов</h2>
+          <p class="section-sub">
+            Боты-рассыльщики отправляют сотни одинаковых писем на всё подряд и портят репутацию кандидата. Отклик работает как спокойный личный аналитик на вашей стороне.
+          </p>
+        </div>
+
+        <div class="diff-grid">
+          <article class="diff-card">
+            <div class="diff-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+                <path d="m9 12 2 2 4-4"></path>
+              </svg>
+            </div>
+            <h3>Анти-галлюцинационный фильтр писем</h3>
+            <p>
+              Встроенный фильтр <code>LetterGuard</code> сверяет каждый черновик с вашим резюме: не приписывает чужие программы и выдуманные цифры, убирает канцелярские ИИ-клише и непрошеные контакты. За каждое слово вы спокойно ответите на собеседовании.
+            </p>
+            <div class="diff-meta">2 прохода проверки фактов и стиля</div>
+          </article>
+
+          <article class="diff-card">
+            <div class="diff-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+                <path d="M11 8v4"></path>
+                <path d="M11 16h.01"></path>
+              </svg>
+            </div>
+            <h3>Детектор фейковой удалёнки и мусора</h3>
+            <p>
+              В шапке пишут «Удалённая работа», а в последнем абзаце мелким текстом «2 раза в неделю в офисе» или «после 6 месяцев испытательного». Отклик читает полный текст, отсеивает дубли, спам и скрытый офис ещё до того, как вы откроете ленту.
+            </p>
+            <div class="diff-meta">Анализ полного текста, а не плашек сайта</div>
+          </article>
+
+          <article class="diff-card">
+            <div class="diff-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path>
+              </svg>
+            </div>
+            <h3>Обучение на ваших решениях в 1 клик</h3>
+            <p>
+              Не нужно часами собирать сложные поисковые формулы. Нажмите «Не подходит» или поправьте пару предложений в письме под свою манеру речи: система запомнит правило и будет учитывать его во всех следующих разборах.
+            </p>
+            <div class="diff-meta">Подстраивается под ваши вкусы и стиль</div>
+          </article>
+
+          <article class="diff-card">
+            <div class="diff-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+            </div>
+            <h3>100% приватность на вашем ПК</h3>
+            <p>
+              Ваше резюме, заметки по работодателям, история откликов и ключи лежат в локальной базе SQLite в папке на компьютере. Никакой регистрации, чужих облаков, рекламы и риска, что о поиске работы узнают коллеги.
+            </p>
+            <div class="diff-meta">Удаляется полностью за 5 секунд одной папкой</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Схема старта за 2 минуты -->
+    <section id="start" class="section">
+      <div class="container-narrow">
+        <div class="section-head">
+          <p class="section-kicker">Без консоли и сложных настроек</p>
+          <h2 class="section-title">Старт за 2 минуты в 3 шага</h2>
+          <p class="section-sub">
+            Отклик открывается прямо в вашем обычном браузере и аккуратно живёт рядом с часами в системном трее Windows.
+          </p>
+        </div>
+
+        <div class="steps-grid">
+          <svg class="steps-connector" viewBox="0 0 800 4" preserveAspectRatio="none" aria-hidden="true">
+            <line x1="0" y1="2" x2="800" y2="2" stroke="var(--border-strong)" stroke-width="2" stroke-dasharray="6 6"></line>
+          </svg>
+
+          <article class="step-card">
+            <span class="step-num">01</span>
+            <h3>Скачали и открыли</h3>
+            <p>
+              Распакуйте архив и запустите <code>Otklik_App.bat</code> (или <code>launch_otklik.pyw</code> для тихой работы в системном трее без чёрных окон; при первом старте также подойдёт <code>start_setup.bat</code>). Вставьте бесплатный ключ Google за 1 минуту или добавьте локальную Ollama.
+            </p>
+          </article>
+
+          <article class="step-card">
+            <span class="step-num">02</span>
+            <h3>Перетащили резюме PDF / Word</h3>
+            <p>
+              Бросьте файл резюме в окно мастера: Отклик сам разберёт ваш опыт, подберёт поисковые запросы, зарплатную вилку и стоп-слова. Вы проверите результат за 30 секунд.
+            </p>
+          </article>
+
+          <article class="step-card">
+            <span class="step-num">03</span>
+            <h3>Разбираете только годные варианты</h3>
+            <p>
+              Каждое утро смотрите чистые Входящие: проверяете риски работодателя, копируете выверенное письмо, отслеживаете ответы HR и готовитесь к интервью по готовой шпаргалке.
+            </p>
+          </article>
+        </div>
+
+        <div class="sources-strip" aria-label="Поддерживаемые источники вакансий">
+          <span class="sources-label">10 источников из коробки:</span>
+          <span class="source-pill">hh.ru</span>
+          <span class="source-pill">hh.kz</span>
+          <span class="source-pill">Зарплата.ру</span>
+          <span class="source-pill">Работа.ру</span>
+          <span class="source-pill">Хабр Карьера</span>
+          <span class="source-pill">Geekjob</span>
+          <span class="source-pill">Getmatch</span>
+          <span class="source-pill">Telegram-каналы</span>
+          <span class="source-pill">Remotive</span>
+          <span class="source-pill">RemoteOK</span>
+        </div>
+
+        <div class="download-banner">
+          <div>
+            <h3>Готовы разобрать вакансии по своей профессии?</h3>
+            <p>
+              Отклик v4.0 полностью бесплатен и работает локально на Windows (а также на macOS и Linux). Подробная инструкция для обычного пользователя уже готова.
+            </p>
+            <div class="smartscreen-note">
+              <strong>Спокойно про окно Windows:</strong> при первом запуске независимой бесплатной программы Windows может показать синее окно SmartScreen. Нажмите <strong>«Подробнее»</strong>, затем <strong>«Выполнить в любом случае»</strong>. Это понадобится один раз.
+            </div>
+          </div>
+
+          <div class="download-actions">
+            <a href="https://github.com/owl-builds/job-radar/archive/refs/heads/main.zip" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-hero">Скачать архив Отклик v4.0 (ZIP)</a>
+            <a href="https://github.com/owl-builds/job-radar" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-hero">Открыть на GitHub и инструкцию</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Честный FAQ -->
+    <section id="faq" class="section section-alt">
+      <div class="container-narrow">
+        <div class="section-head">
+          <p class="section-kicker">Без мелкого шрифта</p>
+          <h2 class="section-title">Частые вопросы перед запуском</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>
+              <span>Нужно ли уметь программировать?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Нет. Всё управление идёт мышкой в обычном окне браузера: перетащили файл резюме PDF или Word, отметили площадки и разбираете карточки. Приложением пользуются менеджеры, дизайнеры, финансисты, маркетологи и инженеры.
+            </div>
+          </details>
+
+          <details class="faq-item" open>
+            <summary>
+              <span>Сколько стоит ИИ: придётся привязывать карту?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Нет, банковская карта не нужна. Само приложение бесплатное, а для умного разбора вакансий есть два бесплатных варианта: подключить бесплатный ключ Google Gemini за 1 минуту или запустить локальную нейросеть через Ollama прямо на своём компьютере.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Увидят ли работодатели или текущий руководитель программу?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Нет. Отклик не просит пароль от hh.ru, не публикует ваше резюме и ничего не отправляет за вашей спиной. Когда вы нажимаете «Откликнуться», письмо копируется в буфер, а страница вакансии открывается в браузере: финальную кнопку вы жмёте сами.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Где хранится моё резюме и история откликов?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Только на вашем диске в локальном файле базы SQLite. У Отклика нет собственных серверов и аккаунтов. При использовании локальной Ollama тексты вообще не покидают компьютер.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Чем Отклик лучше обычного поиска на hh.ru?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Обычный поиск показывает по одной площадке и смешивает реальные вакансии со скрытым офисом и дублями агентств. Отклик сводит 10 источников в одну ленту, сверяет зарплату с рынком, готовит вопросы к интервью, напоминает написать HR через 4 дня и пишет честный отклик без штампов.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Можно ли потом удалить программу без следов?</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="faq-answer">
+              Да. Все резюме, настройки и база хранятся внутри одной папки. Если вы включали галочку «Автозапуск с Windows» в меню трея, снимите её, нажмите «Выход» по иконке рядом с часами и удалите папку в Корзину.
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand-link">
+        <span class="logo-mark logo-mark-sm" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="8" width="11" height="11" rx="3.2" fill="#94A3B8" fill-opacity="0.48"></rect>
+            <rect x="9" y="4" width="11" height="11" rx="3.2" fill="#2563EB"></rect>
+          </svg>
+        </span>
+        <span class="footer-note">Отклик v4.0 · Локальный помощник для спокойного поиска работы · Лицензия MIT</span>
+      </div>
+      <div class="footer-links">
+        <a href="#demo">Тренажёр</a>
+        <a href="https://github.com/owl-builds/job-radar/blob/main/docs/v4/USER_GUIDE_RU.md" target="_blank" rel="noopener noreferrer">Руководство пользователя</a>
+        <a href="https://github.com/owl-builds/job-radar/blob/main/docs/v4/ARCHITECTURE_V4.md" target="_blank" rel="noopener noreferrer">Архитектура v4.0</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Контейнер тоста отмены (6 секунд) -->
+  <div id="toast-host" class="toast-host" role="status" aria-live="polite"></div>
+
+  <script src="demo.js" defer></script>
+</body>
+</html>

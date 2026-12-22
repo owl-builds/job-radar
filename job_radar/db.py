@@ -1,4 +1,4 @@
-"""SQLite WAL-хранилище с миграциями v1 -> v6, мультипрофильностью, очередью оценки, CRM-воронкой и аудитом."""
+"""SQLite WAL-хранилище с миграциями v1 -> v12, мультипрофильностью, очередью оценки, CRM-воронкой и аудитом."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,18 @@ from job_radar.normalization import (
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
+_DB_INIT_LOCK = threading.Lock()
+
+
+class _AutoClosingConnection(sqlite3.Connection):
+    """Гарантирует закрытие дескриптора SQLite на Windows при выходе из контекстного менеджера."""
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
 
 VALID_USER_STAGES = ("new", "saved", "applied", "interview", "offer", "rejected", "hidden")
 VALID_USER_STATUSES = ("new", "saved", "applied", "interview", "offer", "rejected", "irrelevant")
@@ -337,6 +349,15 @@ CREATE TABLE IF NOT EXISTS tg_notifications (
 )
 """
 
+_CREATE_INTERVIEW_PREP_CACHE_SQL = """
+CREATE TABLE IF NOT EXISTS interview_prep_cache (
+    vacancy_id INTEGER PRIMARY KEY,
+    profile_id TEXT NOT NULL DEFAULT 'default',
+    prep_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
 _INDEXES_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_vac_profile_fp ON vacancies(profile_id, fingerprint)",
     "CREATE INDEX IF NOT EXISTS idx_vac_profile_status_score ON vacancies(profile_id, status, score DESC)",
@@ -344,6 +365,8 @@ _INDEXES_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_vac_sheets_queue ON vacancies(profile_id, status, exported_to_sheets, score DESC)",
     "CREATE INDEX IF NOT EXISTS idx_vac_stage ON vacancies(profile_id, user_stage, score DESC)",
     "CREATE INDEX IF NOT EXISTS idx_vac_user_status ON vacancies(profile_id, user_status, score DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_vac_source ON vacancies(source)",
+    "CREATE INDEX IF NOT EXISTS idx_vac_profile_source ON vacancies(profile_id, source)",
     "CREATE INDEX IF NOT EXISTS idx_vac_url ON vacancies(url)",
     "CREATE INDEX IF NOT EXISTS idx_vac_feedback ON vacancies(profile_id, user_feedback, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_vac_pending_queue ON vacancies(profile_id, status, id ASC)",
@@ -352,6 +375,7 @@ _INDEXES_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_learning_rules_profile ON learning_rules(profile_id, enabled, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_letter_examples_profile ON letter_examples(profile_id, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_letter_examples_vacancy ON letter_examples(profile_id, vacancy_id)",
+    "CREATE INDEX IF NOT EXISTS idx_interview_prep_cache_profile ON interview_prep_cache(profile_id, updated_at DESC)",
 )
 
 _SKILL_STOPWORDS = {
@@ -372,9 +396,11 @@ class VacancyDB:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=20.0)
+        conn = sqlite3.connect(self.db_path, timeout=20.0, factory=_AutoClosingConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=20000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.create_function("py_lower", 1, lambda s: (str(s) if s is not None else "").lower())
         conn.create_function("py_audit_verdict", 1, extract_audit_verdict)
@@ -384,64 +410,83 @@ class VacancyDB:
         return datetime.now(self.tz).isoformat(timespec="seconds")
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
-            user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            existing_tables = {
-                row[0]
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
+        # Быстрый read-only путь для уже мигрированной базы v12 (не берёт write-lock при параллельных GET)
+        if self.db_path.exists() and self.db_path.stat().st_size > 0:
+            try:
+                with self._connect() as ro_conn:
+                    cur_ver = int(ro_conn.execute("PRAGMA user_version").fetchone()[0])
+                    if cur_ver == SCHEMA_VERSION:
+                        has_prep = ro_conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interview_prep_cache'"
+                        ).fetchone()
+                        has_src_idx = ro_conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_vac_source'"
+                        ).fetchone()
+                        if has_prep is not None and has_src_idx is not None:
+                            return
+            except Exception:
+                pass
 
-            if "vacancies" not in existing_tables:
-                conn.execute(_CREATE_VACANCIES_V4_SQL)
-            else:
-                cols = {row["name"] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
-                if "profile_id" not in cols or "status" not in cols:
-                    self._migrate_v1_to_v4(conn)
+        with _DB_INIT_LOCK:
+            with self._connect() as conn:
+                user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                existing_tables = {
+                    row[0]
+                    for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+
+                if "vacancies" not in existing_tables:
+                    conn.execute(_CREATE_VACANCIES_V4_SQL)
                 else:
-                    # Идемпотентная миграция: проверяем недостающие колонки независимо от user_version
-                    self._migrate_to_v4(conn, cols, prev_version=user_ver)
+                    cols = {row["name"] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
+                    if "profile_id" not in cols or "status" not in cols:
+                        self._migrate_v1_to_v4(conn)
+                    else:
+                        # Идемпотентная миграция: проверяем недостающие колонки независимо от user_version
+                        self._migrate_to_v4(conn, cols, prev_version=user_ver)
 
-            conn.execute(_CREATE_PROFILES_SQL)
-            prof_cols = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)").fetchall()}
-            prof_additions = (
-                ("email", "TEXT NOT NULL DEFAULT ''"),
-                ("whatsapp_contact", "TEXT NOT NULL DEFAULT ''"),
-                ("languages_json", "TEXT NOT NULL DEFAULT ''"),
-                ("excluded_projects_json", "TEXT NOT NULL DEFAULT ''"),
-                ("non_target_roles_json", "TEXT NOT NULL DEFAULT ''"),
-                ("company_blacklist_json", "TEXT NOT NULL DEFAULT ''"),
-                ("projects_bank", "TEXT NOT NULL DEFAULT ''"),
-                ("skill_tiers_json", "TEXT NOT NULL DEFAULT ''"),
-                ("real_cases", "TEXT NOT NULL DEFAULT ''"),
-            )
-            for col_name, col_def in prof_additions:
-                if col_name not in prof_cols:
-                    conn.execute(f"ALTER TABLE profiles ADD COLUMN {col_name} {col_def}")
-            conn.execute(_CREATE_LEARNING_RULES_SQL)
-            lr_cols = {row["name"] for row in conn.execute("PRAGMA table_info(learning_rules)").fetchall()}
-            if "origin" not in lr_cols:
-                conn.execute("ALTER TABLE learning_rules ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
-            if "updated_at" not in lr_cols:
-                conn.execute("ALTER TABLE learning_rules ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
-                conn.execute("UPDATE learning_rules SET updated_at = created_at WHERE updated_at = ''")
-            conn.execute(_CREATE_LETTER_EXAMPLES_SQL)
-            conn.execute(_CREATE_SOURCE_RUNS_SQL)
-            conn.execute(_CREATE_BLOCKED_COMPANIES_SQL)
-            conn.execute(_CREATE_BOT_STATE_SQL)
-            conn.execute(_CREATE_TG_NOTIFICATIONS_SQL)
-            for idx_sql in _INDEXES_SQL:
-                conn.execute(idx_sql)
-            # Разовая идемпотентная очистка старых битых Telegram-записей (v12)
-            repaired_flag = conn.execute(
-                "SELECT value FROM bot_state WHERE key = 'tg_legacy_repair_v12'"
-            ).fetchone()
-            if repaired_flag is None:
-                repaired_cnt = self._repair_legacy_telegram_vacancies_conn(conn)
-                conn.execute(
-                    "INSERT OR REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
-                    ("tg_legacy_repair_v12", str(repaired_cnt), self._now_iso()),
+                conn.execute(_CREATE_PROFILES_SQL)
+                prof_cols = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)").fetchall()}
+                prof_additions = (
+                    ("email", "TEXT NOT NULL DEFAULT ''"),
+                    ("whatsapp_contact", "TEXT NOT NULL DEFAULT ''"),
+                    ("languages_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("excluded_projects_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("non_target_roles_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("company_blacklist_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("projects_bank", "TEXT NOT NULL DEFAULT ''"),
+                    ("skill_tiers_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("real_cases", "TEXT NOT NULL DEFAULT ''"),
                 )
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                for col_name, col_def in prof_additions:
+                    if col_name not in prof_cols:
+                        conn.execute(f"ALTER TABLE profiles ADD COLUMN {col_name} {col_def}")
+                conn.execute(_CREATE_LEARNING_RULES_SQL)
+                lr_cols = {row["name"] for row in conn.execute("PRAGMA table_info(learning_rules)").fetchall()}
+                if "origin" not in lr_cols:
+                    conn.execute("ALTER TABLE learning_rules ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
+                if "updated_at" not in lr_cols:
+                    conn.execute("ALTER TABLE learning_rules ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+                    conn.execute("UPDATE learning_rules SET updated_at = created_at WHERE updated_at = ''")
+                conn.execute(_CREATE_LETTER_EXAMPLES_SQL)
+                conn.execute(_CREATE_SOURCE_RUNS_SQL)
+                conn.execute(_CREATE_BLOCKED_COMPANIES_SQL)
+                conn.execute(_CREATE_BOT_STATE_SQL)
+                conn.execute(_CREATE_TG_NOTIFICATIONS_SQL)
+                conn.execute(_CREATE_INTERVIEW_PREP_CACHE_SQL)
+                for idx_sql in _INDEXES_SQL:
+                    conn.execute(idx_sql)
+                # Разовая идемпотентная очистка старых битых Telegram-записей (v12)
+                repaired_flag = conn.execute(
+                    "SELECT value FROM bot_state WHERE key = 'tg_legacy_repair_v12'"
+                ).fetchone()
+                if repaired_flag is None:
+                    repaired_cnt = self._repair_legacy_telegram_vacancies_conn(conn)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
+                        ("tg_legacy_repair_v12", str(repaired_cnt), self._now_iso()),
+                    )
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _migrate_to_v4(self, conn: sqlite3.Connection, cols: set[str], prev_version: int = 0) -> None:
         """Идемпотентно добавляет отсутствующие колонки v3..v6 через ALTER TABLE без потери данных."""
@@ -2267,6 +2312,187 @@ class VacancyDB:
                 (prep_text[:6000], self._now_iso(), vacancy_id),
             )
             return cur.rowcount > 0
+
+    # --- Кэш подготовки к собеседованию v4 (interview_prep_cache) и быстрая аналитическая выборка ---
+
+    def get_interview_prep_cache(self, vacancy_id: int) -> dict[str, Any] | None:
+        """Возвращает сохранённый пакет подготовки к собеседованию из interview_prep_cache за O(log N)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT vacancy_id, profile_id, prep_json, updated_at
+                FROM interview_prep_cache
+                WHERE vacancy_id = ?
+                """,
+                (int(vacancy_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        raw_json = str(row["prep_json"] or "").strip()
+        if not raw_json:
+            return None
+        try:
+            parsed = json.loads(raw_json)
+        except Exception:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return {
+            "vacancy_id": int(row["vacancy_id"]),
+            "profile_id": str(row["profile_id"] or "default"),
+            "prep": parsed,
+            "prep_json": raw_json,
+            "updated_at": str(row["updated_at"] or ""),
+        }
+
+    def save_interview_prep_cache(
+        self,
+        vacancy_id: int,
+        profile_id: str | None,
+        prep_data: dict[str, Any] | str,
+        *,
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Создаёт или обновляет запись в interview_prep_cache (и синхронизирует колонку vacancies.interview_prep)."""
+        vid = int(vacancy_id)
+        pid = str(profile_id or "default").strip() or "default"
+        ts = str(updated_at or "").strip() or self._now_iso()
+        if isinstance(prep_data, str):
+            raw_json = prep_data.strip()
+            parsed = json.loads(raw_json) if raw_json else {}
+        elif isinstance(prep_data, dict):
+            parsed = dict(prep_data)
+            raw_json = json.dumps(parsed, ensure_ascii=False)
+        else:
+            raise TypeError("prep_data должен быть словарём JSON или строкой JSON.")
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO interview_prep_cache (vacancy_id, profile_id, prep_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(vacancy_id) DO UPDATE SET
+                    profile_id = excluded.profile_id,
+                    prep_json = excluded.prep_json,
+                    updated_at = excluded.updated_at
+                """,
+                (vid, pid, raw_json, ts),
+            )
+            conn.execute(
+                "UPDATE vacancies SET interview_prep = ?, updated_at = ? WHERE id = ?",
+                (raw_json[:12000], ts, vid),
+            )
+        return {
+            "vacancy_id": vid,
+            "profile_id": pid,
+            "prep": parsed if isinstance(parsed, dict) else {},
+            "prep_json": raw_json,
+            "updated_at": ts,
+        }
+
+    def delete_interview_prep_cache(self, vacancy_id: int) -> bool:
+        """Удаляет кэш подготовки к собеседованию для указанной вакансии."""
+        vid = int(vacancy_id)
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM interview_prep_cache WHERE vacancy_id = ?", (vid,))
+            conn.execute("UPDATE vacancies SET interview_prep = '' WHERE id = ?", (vid,))
+            return cur.rowcount > 0
+
+    def list_interview_prep_cache(
+        self,
+        profile_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Возвращает последние записи кэша подготовки к собеседованию (по профилю или всем)."""
+        safe_limit = max(1, min(1000, int(limit)))
+        with self._connect() as conn:
+            if profile_id:
+                rows = conn.execute(
+                    """
+                    SELECT vacancy_id, profile_id, prep_json, updated_at
+                    FROM interview_prep_cache
+                    WHERE profile_id = ?
+                    ORDER BY updated_at DESC, vacancy_id DESC
+                    LIMIT ?
+                    """,
+                    (str(profile_id), safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT vacancy_id, profile_id, prep_json, updated_at
+                    FROM interview_prep_cache
+                    ORDER BY updated_at DESC, vacancy_id DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                parsed = json.loads(str(r["prep_json"] or "{}"))
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                out.append(
+                    {
+                        "vacancy_id": int(r["vacancy_id"]),
+                        "profile_id": str(r["profile_id"] or "default"),
+                        "prep": parsed,
+                        "updated_at": str(r["updated_at"] or ""),
+                    }
+                )
+        return out
+
+    def list_vacancies_for_analytics(
+        self,
+        profile_id: str | None = None,
+        *,
+        include_skipped: bool = True,
+        include_pending: bool = False,
+        desc_max_len: int = 2000,
+        limit: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """Сверхбыстрая выборка вакансий профиля (< 10 мс) без тяжёлых логов/писем для аналитики и кластеризации."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if profile_id and profile_id not in ("__all__", "all", "*"):
+            clauses.append("profile_id = ?")
+            params.append(str(profile_id))
+        if not include_pending:
+            clauses.append("status != 'pending'")
+        if not include_skipped:
+            clauses.append("status != 'skipped'")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        safe_limit = max(1, min(20000, int(limit)))
+        if desc_max_len > 0:
+            desc_col = "SUBSTR(description, 1, ?) AS description"
+            select_params: list[Any] = [int(desc_max_len), *params, safe_limit]
+        else:
+            desc_col = "'' AS description"
+            select_params = [*params, safe_limit]
+
+        sql = f"""
+            SELECT
+                id, profile_id, source, external_id, fingerprint, norm_title, norm_company,
+                title, company, salary, salary_min_norm, salary_max_norm, salary_currency,
+                location, url, published_at, created_at, updated_at,
+                status, user_status, user_stage, applied_at,
+                score, summary, pros, cons, ats_gaps, contacts, has_test,
+                SUBSTR(deep_audit_json, 1, 600) AS deep_audit_json,
+                {desc_col}
+            FROM vacancies
+            {where_sql}
+            ORDER BY score DESC, id DESC
+            LIMIT ?
+        """
+        with self._connect() as conn:
+            rows = conn.execute(sql, select_params).fetchall()
+            return [dict(r) for r in rows]
+
+    list_vacancies_light = list_vacancies_for_analytics
 
     def block_company_and_skip_new(self, profile_id: str, company_name: str) -> int:
         """Добавляет компанию в ЧС профиля и переводит её new-вакансии в status='skipped' (не трогая applied/interview/offer/rejected)."""

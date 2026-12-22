@@ -761,7 +761,8 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
       {/* Модалка редактирования резервного провайдера */}
       {editingBackupIdx !== null && activeBackupCard && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/45 backdrop-blur-[2px] animate-fade-up"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
+          style={{ backgroundColor: "var(--backdrop)" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setEditingBackupIdx(null);
           }}
@@ -789,19 +790,22 @@ export const KeysTelegramTab: React.FC<KeysTelegramTabProps> = ({
             </div>
 
             <div className="p-6 space-y-3.5">
-              <div className="space-y-1">
-                <label className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                  API-ключ
-                </label>
-                <input
-                  type="password"
-                  value={activeBackupCard.api_key}
-                  onChange={(e) => updateProvider(editingBackupIdx, { api_key: e.target.value })}
-                  placeholder="Вставьте ключ"
-                  className="w-full h-9.5 px-3 rounded-xl border text-[13px] font-mono-code outline-none"
-                  style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
-                />
-              </div>
+              {activeBackupCard.provider !== "ollama" &&
+                llmCatalog[activeBackupCard.provider]?.requires_key !== false && (
+                <div className="space-y-1">
+                  <label className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    API-ключ
+                  </label>
+                  <input
+                    type="password"
+                    value={activeBackupCard.api_key}
+                    onChange={(e) => updateProvider(editingBackupIdx, { api_key: e.target.value })}
+                    placeholder="Вставьте ключ"
+                    className="w-full h-9.5 px-3 rounded-xl border text-[13px] font-mono-code outline-none"
+                    style={{ backgroundColor: "var(--bg-letter)", borderColor: "var(--border-hairline)" }}
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">

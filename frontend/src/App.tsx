@@ -14,6 +14,8 @@ import { Sidebar, type InboxFilters } from "./components/layout/Sidebar";
 import { ToastHost, type SimpleToast, type UndoSkipState } from "./components/layout/ToastHost";
 import { InboxView } from "./components/inbox/InboxView";
 import { ApplicationsView, type AppsFilterPill } from "./components/applications/ApplicationsView";
+import { MarketInsightsView } from "./components/insights/MarketInsightsView";
+import { ResumeRecommendationsModal } from "./components/insights/ResumeRecommendationsModal";
 import { SettingsView, type SettingsTabId } from "./components/settings/SettingsView";
 import { OnboardingWizard } from "./components/onboarding/OnboardingWizard";
 
@@ -48,6 +50,7 @@ export const App: React.FC = () => {
 
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [resumeRecModalOpen, setResumeRecModalOpen] = useState(false);
 
   const [vacData, setVacData] = useState<VacanciesResponse | null>(null);
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -398,6 +401,32 @@ export const App: React.FC = () => {
     [form, appState?.state.profile_id, notify],
   );
 
+  const handleAddQueryToProfile = useCallback(
+    async (query: string): Promise<boolean> => {
+      if (!form) return false;
+      const clean = query.trim();
+      if (!clean) return false;
+      const currentQueries = form.queries || [];
+      if (currentQueries.some((q) => q.trim().toLowerCase() === clean.toLowerCase())) {
+        notify(`Запрос «${clean}» уже есть в профиле`, "info");
+        return true;
+      }
+      const nextForm: GuiFormState = {
+        ...form,
+        queries: [...currentQueries, clean],
+      };
+      setForm(nextForm);
+      const ok = await handleSaveForm(nextForm, { silent: true });
+      if (ok) {
+        notify(`Запрос «${clean}» добавлен в профиль`, "success");
+      } else {
+        setForm(form);
+      }
+      return ok;
+    },
+    [form, handleSaveForm, notify],
+  );
+
   const handleSwitchProfile = useCallback(
     async (profileId: string) => {
       try {
@@ -586,7 +615,18 @@ export const App: React.FC = () => {
           }}
           onNotify={notify}
         />
-        <ToastHost
+        {resumeRecModalOpen && (
+        <ResumeRecommendationsModal
+          profileId={form.profile_id}
+          profileName={form.profile_name}
+          existingQueries={form.queries || []}
+          onAddQueryToProfile={handleAddQueryToProfile}
+          onClose={() => setResumeRecModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      <ToastHost
           toast={toast}
           onDismissToast={() => setToast(null)}
           undoSkip={null}
@@ -705,6 +745,17 @@ export const App: React.FC = () => {
           />
         )}
 
+        {section === "insights" && (
+          <MarketInsightsView
+            profileId={form.profile_id}
+            profileName={form.profile_name}
+            isPipelineRunning={isPipelineRunning}
+            onRunPipeline={() => void handleRunPipeline()}
+            onOpenResumeRecommendations={() => setResumeRecModalOpen(true)}
+            onNotify={notify}
+          />
+        )}
+
         {section === "settings" && (
           <SettingsView
             initialTab={settingsInitialTab}
@@ -723,6 +774,7 @@ export const App: React.FC = () => {
               setOnboardingDismissed(false);
               setShowOnboarding(true);
             }}
+            onOpenResumeRecommendations={() => setResumeRecModalOpen(true)}
             onRulesChanged={(rules) =>
               setAppState((prev) => (prev ? { ...prev, learning_rules: rules } : prev))
             }
@@ -746,6 +798,17 @@ export const App: React.FC = () => {
           />
         )}
       </div>
+
+      {resumeRecModalOpen && (
+        <ResumeRecommendationsModal
+          profileId={form.profile_id}
+          profileName={form.profile_name}
+          existingQueries={form.queries || []}
+          onAddQueryToProfile={handleAddQueryToProfile}
+          onClose={() => setResumeRecModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
 
       <ToastHost
         toast={toast}

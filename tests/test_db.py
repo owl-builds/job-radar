@@ -259,7 +259,7 @@ def test_migration_v3_to_v4_idempotent_and_maps_stages(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
         cols = {row[1] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
-    assert ver == 11 == SCHEMA_VERSION
+    assert ver == 12 == SCHEMA_VERSION
     for col in ("user_status", "feedback_reason", "dialog_log", "user_notes", "applied_at", "deep_audit_json", "letter_warnings_json", "cover_letter_model", "has_test", "updated_at"):
         assert col in cols
 
@@ -458,7 +458,7 @@ def test_migration_v4_to_v5_and_deep_audit_and_letter(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
         cols = {row[1] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
-    assert ver == 11 == SCHEMA_VERSION
+    assert ver == 12 == SCHEMA_VERSION
     assert "deep_audit_json" in cols
     assert "letter_warnings_json" in cols
     assert "cover_letter_model" in cols

@@ -15,9 +15,13 @@ google_credentials.json
 /backups/
 
 # Внутренние заметки и черновики разработки
+/.state/
+/MORNING_REPORT_V4.md
 /STATE.md
 /PROJECT_SPEC.md
-/docs/
+/docs/*
+!/docs/v4/
+!/docs/v4/**
 /concept/
 /job-radar-main/
 /source/

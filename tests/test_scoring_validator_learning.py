@@ -426,7 +426,7 @@ def test_migration_v8_to_v9_preserves_data_and_gui_learning_api(tmp_path: Path) 
     db = VacancyDB(db_path)
     VacancyDB(db_path)
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 12
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert "learning_rules" in tables
         v_cols = {r[1] for r in conn.execute("PRAGMA table_info(vacancies)").fetchall()}

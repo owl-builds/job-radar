@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BarChart3,
   Bookmark,
   Check,
   ChevronDown,
@@ -278,8 +279,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* 2. Главная навигация (3 крупных пункта) */}
-      <nav className="px-3.5 pb-4 space-y-1 shrink-0" aria-label="Основная навигация">
+      {/* 2. Главная навигация (4 пункта) */}
+      <nav className="px-3.5 pb-3.5 space-y-1 shrink-0" aria-label="Основная навигация">
         {(
           [
             {
@@ -293,6 +294,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               label: "Мои отклики",
               count: applicationsCount,
               icon: <Bookmark size={18} strokeWidth={1.85} />,
+            },
+            {
+              id: "insights" as const,
+              label: "Аналитика рынка",
+              count: null,
+              icon: <BarChart3 size={18} strokeWidth={1.85} />,
             },
             {
               id: "settings" as const,
@@ -309,7 +316,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               data-nav-section={item.id}
               onClick={() => onSelectSection(item.id)}
-              className="w-full h-11 px-3.5 rounded-xl flex items-center gap-3 text-[15px] font-medium transition-all text-left"
+              className="w-full h-10 px-3.5 rounded-xl flex items-center gap-3 text-[14.5px] font-medium transition-all text-left"
               style={{
                 backgroundColor: active ? "var(--bg-sidebar-active)" : "transparent",
                 color: active ? "var(--accent-soft-text)" : "var(--text-primary)",
@@ -325,7 +332,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="truncate">{item.label}</span>
               {item.count !== null && (
                 <span
-                  className="text-[14px] font-semibold tabular-nums shrink-0"
+                  className="text-[13.5px] font-semibold tabular-nums shrink-0"
                   style={{ color: active ? "var(--accent-soft-text)" : "var(--text-muted)" }}
                 >
                   · {item.count}
@@ -377,7 +384,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {filterOpen && (
           <div
             data-testid="inbox-filters-popover"
-            className="absolute left-4 top-full mt-1.5 w-[310px] max-h-[calc(100vh-260px)] overflow-y-auto visible-scroll rounded-2xl border p-4 space-y-3 z-50 animate-fade-up"
+            className="absolute left-4 top-full mt-1.5 w-[310px] max-h-[calc(100vh-355px)] overflow-y-auto visible-scroll rounded-2xl border p-4 space-y-3 z-50 animate-fade-up"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-hairline)",

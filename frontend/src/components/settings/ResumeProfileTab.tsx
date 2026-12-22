@@ -6,6 +6,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
@@ -17,6 +18,7 @@ interface ResumeProfileTabProps {
   onCommitImmediate: (next: GuiFormState) => Promise<void>;
   onToggleProfile: (profileId: string, enabled: boolean) => Promise<void>;
   onReloadAll: () => Promise<void>;
+  onOpenResumeRecommendations?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -678,10 +680,11 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
 interface StepCardProps {
   step: number;
   title: string;
+  headerAction?: React.ReactNode;
   children: React.ReactNode;
 }
 
-const StepCard: React.FC<StepCardProps> = ({ step, title, children }) => (
+const StepCard: React.FC<StepCardProps> = ({ step, title, headerAction, children }) => (
   <section
     className="rounded-2xl border overflow-hidden"
     style={{
@@ -691,22 +694,25 @@ const StepCard: React.FC<StepCardProps> = ({ step, title, children }) => (
     }}
   >
     <div
-      className="px-6 py-3.5 border-b flex items-center gap-3"
+      className="px-6 py-3.5 border-b flex items-center justify-between gap-3"
       style={{ borderColor: "var(--border-hairline)" }}
     >
-      <span
-        className="w-6 h-6 rounded-full text-[12.5px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums"
-        style={{
-          backgroundColor: "var(--accent-soft)",
-          color: "var(--accent-soft-text)",
-          border: "1px solid var(--accent-soft-border)",
-        }}
-      >
-        {step}
-      </span>
-      <h2 className="text-[16px] font-semibold tracking-[-0.01em]" style={{ color: "var(--text-primary)" }}>
-        {title}
-      </h2>
+      <div className="flex items-center gap-3 min-w-0">
+        <span
+          className="w-6 h-6 rounded-full text-[12.5px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            color: "var(--accent-soft-text)",
+            border: "1px solid var(--accent-soft-border)",
+          }}
+        >
+          {step}
+        </span>
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] truncate" style={{ color: "var(--text-primary)" }}>
+          {title}
+        </h2>
+      </div>
+      {headerAction && <div className="shrink-0">{headerAction}</div>}
     </div>
     <div className="divide-y" style={{ borderColor: "var(--border-hairline)" }}>
       {children}
@@ -742,6 +748,7 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
   onCommitImmediate,
   onToggleProfile,
   onReloadAll,
+  onOpenResumeRecommendations,
   onNotify,
 }) => {
   const [uploadedName, setUploadedName] = useState<string>("");
@@ -1066,7 +1073,28 @@ export const ResumeProfileTab: React.FC<ResumeProfileTabProps> = ({
       />
 
       {/* ШАГ 1: Резюме и визитка */}
-      <StepCard step={1} title="Шаг 1. Резюме и визитка">
+      <StepCard
+        step={1}
+        title="Шаг 1. Резюме и визитка"
+        headerAction={
+          onOpenResumeRecommendations ? (
+            <button
+              type="button"
+              data-testid="btn-resume-recommendations"
+              onClick={onOpenResumeRecommendations}
+              className="h-8 px-3 rounded-lg border text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-opacity hover:opacity-90 whitespace-nowrap"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                borderColor: "var(--accent-soft-border)",
+                color: "var(--accent-soft-text)",
+              }}
+            >
+              <Sparkles size={13.5} strokeWidth={2} />
+              <span>Усилить под рынок</span>
+            </button>
+          ) : undefined
+        }
+      >
         <SettingRow
           label="Файл резюме"
           action={

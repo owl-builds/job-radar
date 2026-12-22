@@ -3,16 +3,26 @@ import type {
   AppStateResponse,
   DeepAudit,
   GuiFormState,
+  InterviewPrepResponse,
   LearningRule,
   LetterExample,
   LogsResponse,
+  MarketInsightsResponse,
   ProfileSummary,
+  ResumeRecommendationsResponse,
   SchedulerInfo,
   TgPollerStatus,
   UserVacancyStatus,
   VacanciesResponse,
+  VacancyDuplicatesResponse,
   VacancyItem,
 } from "./types";
+import {
+  normalizeDuplicateSiblings,
+  normalizeMarketInsights,
+  normalizeResumeRecommendations,
+  parseInterviewPrep,
+} from "../utils/v4";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
@@ -402,5 +412,75 @@ export const api = {
 
   shutdown(): Promise<{ ok: boolean }> {
     return postJson("/api/shutdown", {});
+  },
+
+  /* ==================== МЕТОДЫ API v4.0 ==================== */
+
+  async getMarketInsights(profileId?: string, force = false): Promise<MarketInsightsResponse> {
+    const sp = new URLSearchParams();
+    if (profileId) sp.set("profile_id", profileId);
+    if (force) sp.set("force", "1");
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    const raw = await requestJson<Record<string, unknown>>(`/api/v4/market-insights${qs}`);
+    return normalizeMarketInsights(raw);
+  },
+
+  async getResumeRecommendations(payload: {
+    profile_id?: string;
+    force?: boolean;
+  } = {}): Promise<ResumeRecommendationsResponse> {
+    const raw = await postJson<Record<string, unknown>>(
+      "/api/v4/resume-recommendations",
+      payload as Record<string, unknown>,
+    );
+    return normalizeResumeRecommendations(raw);
+  },
+
+  async generateInterviewPrep(payload: {
+    vacancy_id: number;
+    profile_id?: string;
+    force?: boolean;
+    regenerate?: boolean;
+  }): Promise<InterviewPrepResponse> {
+    const raw = await postJson<Record<string, unknown>>("/api/v4/interview-prep", {
+      vacancy_id: payload.vacancy_id,
+      ...(payload.profile_id ? { profile_id: payload.profile_id } : {}),
+      ...(payload.force ? { force: true } : {}),
+      ...(payload.regenerate ? { regenerate: true } : {}),
+    });
+    const parsed = parseInterviewPrep(raw);
+    if (!parsed) {
+      throw new Error("Сервер вернул пустой разбор к собеседованию");
+    }
+    return {
+      ok: raw.ok !== false,
+      vacancy_id: typeof raw.vacancy_id === "number" ? raw.vacancy_id : payload.vacancy_id,
+      prep: parsed,
+      vacancy: (raw.vacancy as VacancyItem | undefined) ?? undefined,
+      llm_model: typeof raw.llm_model === "string" ? raw.llm_model : parsed.llm_model,
+    };
+  },
+
+  async getVacancyDuplicates(vacancyId: number, profileId?: string): Promise<VacancyDuplicatesResponse> {
+    const sp = new URLSearchParams({ vacancy_id: String(vacancyId) });
+    if (profileId) sp.set("profile_id", profileId);
+    const raw = await requestJson<Record<string, unknown>>(`/api/v4/duplicates?${sp.toString()}`);
+    const siblings = normalizeDuplicateSiblings(
+      raw.duplicate_siblings ?? raw.siblings ?? raw.items ?? [],
+    );
+    const count =
+      typeof raw.duplicate_count === "number"
+        ? raw.duplicate_count
+        : siblings.length > 0
+          ? siblings.length + 1
+          : 0;
+    return {
+      ok: raw.ok !== false,
+      vacancy_id: typeof raw.vacancy_id === "number" ? raw.vacancy_id : vacancyId,
+      duplicate_group_id:
+        typeof raw.duplicate_group_id === "string" ? raw.duplicate_group_id : null,
+      duplicate_count: count,
+      duplicate_siblings: siblings,
+    };
   },
 };

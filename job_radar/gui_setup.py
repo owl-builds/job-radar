@@ -105,6 +105,13 @@ from job_radar.setup_wizard import (
     detect_local_tz_offset,
 )
 from job_radar.sources.tg_catalog import discover_channels_for_profile
+from job_radar.v4_api import (
+    enrich_vacancies_with_duplicates,
+    handle_v4_get,
+    handle_v4_post,
+)
+
+_SUBPROCESS_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
 PROVIDER_PRESETS: dict[str, tuple[str, str, str]] = {
     "Google Gemini (бесплатно)": ("gemini", "", DEFAULT_GEMINI_MODEL),
@@ -1641,6 +1648,7 @@ def compute_build_badge() -> tuple[str, Path]:
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(project_root),
             capture_output=True,
+            creationflags=_SUBPROCESS_NO_WINDOW,
             text=True,
             timeout=2,
             check=False,
@@ -2023,7 +2031,10 @@ def _get_scheduler_status_cached(*, force_refresh: bool = False) -> dict[str, An
                 proc = subprocess.run(
                     ["schtasks", "/Query", "/TN", task_name, "/FO", "CSV", "/NH"],
                     capture_output=True,
+                    creationflags=_SUBPROCESS_NO_WINDOW,
                     text=True,
+                    encoding="cp866",
+                    errors="replace",
                     timeout=2.0,
                     check=False,
                 )
@@ -2078,8 +2089,11 @@ def _toggle_windows_scheduler(base_dir: Path, action: str, interval_hours: int =
             ],
             capture_output=True,
             text=True,
+            encoding="cp866",
+            errors="replace",
             timeout=10,
             check=False,
+            creationflags=_SUBPROCESS_NO_WINDOW,
         )
         st = _get_scheduler_status_cached(force_refresh=True)
         if proc.returncode == 0:
@@ -2094,8 +2108,11 @@ def _toggle_windows_scheduler(base_dir: Path, action: str, interval_hours: int =
             ["schtasks", "/Delete", "/TN", target_name, "/F"],
             capture_output=True,
             text=True,
+            encoding="cp866",
+            errors="replace",
             timeout=10,
             check=False,
+            creationflags=_SUBPROCESS_NO_WINDOW,
         )
         st = _get_scheduler_status_cached(force_refresh=True)
         if proc.returncode == 0 or not st.get("configured"):
@@ -2190,6 +2207,13 @@ def _query_vacancies_view(
             limit=limit,
         )
         sorted_db_items = sort_vacancy_items(res["items"], norm_sort)
+        dedup_pool = db.list_vacancies_for_analytics(
+            profile_id=effective_pid,
+            include_skipped=False,
+            include_pending=False,
+            desc_max_len=2000,
+        )
+        sorted_db_items = enrich_vacancies_with_duplicates(sorted_db_items, pool=dedup_pool)
         all_matching = db.list_vacancies(
             profile_id=effective_pid,
             min_score=profile_min_score,
@@ -2357,6 +2381,12 @@ def _query_vacancies_view(
         filtered.append(card)
 
     sorted_filtered = sort_vacancy_items(filtered, norm_sort)[: max(1, min(1000, int(limit)))]
+    dry_pool = [
+        c
+        for c in dry_all
+        if not effective_pid or str(c.get("profile_id") or "") == effective_pid
+    ]
+    sorted_filtered = enrich_vacancies_with_duplicates(sorted_filtered, pool=dry_pool)
 
     return {
         "mode": "dry_run",
@@ -2584,7 +2614,7 @@ def _web_assets_dir() -> Path:
 
 
 def build_html_page() -> str:
-    """Читает собранный index.html из job_radar/web_dist/ (v3.0 Отклик)."""
+    """Читает собранный index.html из job_radar/web_dist/ (v4.0 Отклик)."""
     web_dir = _web_assets_dir()
     index_path = web_dir / "index.html"
     if index_path.is_file():
@@ -2616,7 +2646,7 @@ _HTML_PAGE = build_html_page()
 
 
 def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
-    """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для Отклик v3.0 (web_dist + REST API)."""
+    """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для Отклик v4.0 (web_dist + REST API)."""
     build_badge, project_root = compute_build_badge()
     web_dist_dir = _web_assets_dir().resolve()
     rendered_html = render_gui_html(build_badge, project_root)
@@ -2847,6 +2877,17 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
+
+            if path.startswith("/api/v4/"):
+                v4_res = handle_v4_get(
+                    self.path,
+                    base_dir=base_dir,
+                    resolve_db_fn=_resolve_db_and_output,
+                    resolve_profile_router_fn=_resolve_profile_and_router,
+                )
+                if v4_res is not None:
+                    self._send_json(v4_res[0], v4_res[1])
+                    return
 
             if path.startswith("/api/"):
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
@@ -3261,7 +3302,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     try:
                         resp = requests.post(
                             f"https://api.telegram.org/bot{token}/sendMessage",
-                            json={"chat_id": cid, "text": "Отклик v3.0.0 подключён к этому чату!"},
+                            json={"chat_id": cid, "text": f"Отклик v{__version__} подключён к этому чату!"},
                             timeout=10,
                         )
                         test_sent = bool(resp.ok)
@@ -3317,7 +3358,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                         f"https://api.telegram.org/bot{token}/sendMessage",
                         json={
                             "chat_id": chat_id,
-                            "text": "Отклик v3.0.0 · тестовое уведомление доставлено.",
+                            "text": f"Отклик v{__version__} · тестовое уведомление доставлено.",
                         },
                         timeout=10,
                     )
@@ -3760,7 +3801,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
 
                     if run_async:
                         task_id = _create_ai_task(
-                            ["Подготовка выборки пограничных вакансий", "Переоценка через движок v3.0", "Сохранение результатов в БД"],
+                            ["Подготовка выборки пограничных вакансий", "Переоценка через движок v4.0", "Сохранение результатов в БД"],
                             "Запускаю переоценку пограничных вакансий...",
                             initial_percent=5,
                         )
@@ -4230,6 +4271,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                             ["git", *args],
                             cwd=str(base_dir),
                             capture_output=True,
+                            creationflags=_SUBPROCESS_NO_WINDOW,
                             text=True,
                             encoding="utf-8",
                             errors="replace",
@@ -4294,6 +4336,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                                 gh_cmd,
                                 cwd=str(base_dir),
                                 input=sec_val,
+                                creationflags=_SUBPROCESS_NO_WINDOW,
                                 capture_output=True,
                                 text=True,
                                 encoding="utf-8",
@@ -4375,6 +4418,19 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
+            if path.startswith("/api/v4/"):
+                v4_res = handle_v4_post(
+                    self.path,
+                    body,
+                    base_dir=base_dir,
+                    resolve_db_fn=_resolve_db_and_output,
+                    resolve_profile_router_fn=_resolve_profile_and_router,
+                    append_log=_append_log,
+                )
+                if v4_res is not None:
+                    self._send_json(v4_res[0], v4_res[1])
+                    return
+
             if path == "/api/shutdown":
                 self._send_json({"ok": True})
                 srv = server_ref["srv"]
@@ -4404,6 +4460,7 @@ def _pull_db_from_github(base_dir: Path) -> tuple[bool, str]:
             ["git", "fetch", "origin", "main"],
             cwd=str(base_dir),
             capture_output=True,
+            creationflags=_SUBPROCESS_NO_WINDOW,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -4418,6 +4475,7 @@ def _pull_db_from_github(base_dir: Path) -> tuple[bool, str]:
             ["git", "checkout", "origin/main", "--", "vacancies.db"],
             cwd=str(base_dir),
             capture_output=True,
+            creationflags=_SUBPROCESS_NO_WINDOW,
             text=True,
             encoding="utf-8",
             errors="replace",

@@ -1,6 +1,6 @@
 export type ThemeMode = "light" | "dark";
 
-export type AppSection = "inbox" | "applications" | "settings";
+export type AppSection = "inbox" | "applications" | "insights" | "settings";
 
 export type UserVacancyStatus =
   | "new"
@@ -244,6 +244,10 @@ export interface VacancyItem {
   letter_warnings?: string[];
   deep_audit_json?: string | DeepAudit;
   audit_verdict?: AuditVerdict | string;
+  interview_prep?: string | InterviewPrepData | null;
+  duplicate_group_id?: string | null;
+  duplicate_count?: number;
+  duplicate_siblings?: DuplicateSibling[];
   user_status: UserVacancyStatus;
   feedback_reason?: string;
   applied_at?: string | null;
@@ -315,4 +319,137 @@ export interface TgPollerStatus {
 export interface LogsResponse {
   running: boolean;
   logs: string[];
+}
+
+/* ==================== КОНТРАКТЫ API v4.0 ==================== */
+
+export interface DuplicateSibling {
+  id?: number;
+  vacancy_id?: number;
+  source: string;
+  url: string;
+  salary?: string;
+  title?: string;
+  company?: string;
+  location?: string;
+  published_at?: string | null;
+  score?: number;
+}
+
+export interface VacancyDuplicatesResponse {
+  ok?: boolean;
+  vacancy_id?: number;
+  duplicate_group_id?: string | null;
+  duplicate_count: number;
+  duplicate_siblings: DuplicateSibling[];
+}
+
+export interface MarketSkillItem {
+  skill: string;
+  count: number;
+  share_pct: number;
+  in_profile: boolean;
+}
+
+export interface MarketFunnel {
+  inbox: number;
+  applied: number;
+  interview: number;
+  offer: number;
+  rejected?: number;
+}
+
+export interface SourceFunnelItem {
+  source: string;
+  label: string;
+  collected: number;
+  matched: number;
+  applied: number;
+  interview: number;
+  offer: number;
+}
+
+export interface OllamaStatusInfo {
+  active: boolean;
+  model: string;
+  status_label?: string;
+}
+
+export interface MarketInsightsResponse {
+  ok?: boolean;
+  profile_id?: string;
+  total_analyzed: number;
+  matching_count: number;
+  avg_score?: number;
+  salary_median_rub: number | null;
+  salary_p25_rub: number | null;
+  salary_p75_rub: number | null;
+  salary_sample_count: number;
+  ollama: OllamaStatusInfo;
+  top_demanded_skills: MarketSkillItem[];
+  funnel: MarketFunnel;
+  source_funnel: SourceFunnelItem[];
+  updated_at?: string;
+}
+
+export interface ResumePhrasingItem {
+  id: string;
+  title: string;
+  phrase: string;
+  reason?: string;
+  skill?: string;
+}
+
+export interface ResumeQuerySuggestion {
+  query: string;
+  reason?: string;
+  count?: number;
+}
+
+export interface ResumeMissingSkillItem {
+  skill: string;
+  count?: number;
+  share_pct?: number;
+  note?: string;
+}
+
+export interface ResumeRecommendationsResponse {
+  ok?: boolean;
+  profile_id?: string;
+  summary?: string;
+  suggested_honest_phrasing: ResumePhrasingItem[];
+  query_suggestions: ResumeQuerySuggestion[];
+  missing_skills: ResumeMissingSkillItem[];
+  llm_model?: string;
+}
+
+export interface InterviewPrepQA {
+  question: string;
+  honest_answer: string;
+  focus_point?: string;
+}
+
+export interface InterviewPrepGap {
+  topic: string;
+  advice: string;
+}
+
+export interface InterviewPrepData {
+  summary?: string;
+  questions_and_answers: InterviewPrepQA[];
+  talking_points: string[];
+  test_task_tips?: string[];
+  weak_spots: InterviewPrepGap[];
+  questions_for_hr: string[];
+  raw_markdown?: string;
+  llm_model?: string;
+  generated_at?: string;
+}
+
+export interface InterviewPrepResponse {
+  ok?: boolean;
+  vacancy_id?: number;
+  prep: InterviewPrepData;
+  vacancy?: VacancyItem;
+  llm_model?: string;
 }

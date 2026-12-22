@@ -273,7 +273,7 @@ def test_db_migration_v10_to_v11_preserves_rows_and_excludes_has_test_from_backf
     db = VacancyDB(db_path)
 
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 12
         cols = {row[1] for row in conn.execute("PRAGMA table_info(vacancies)").fetchall()}
         assert "has_test" in cols
         assert conn.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0] == 2

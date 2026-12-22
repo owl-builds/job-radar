@@ -1,4 +1,4 @@
-"""Главный оркестратор пайплайна Отклик (Otklik) v3.0.0."""
+"""Главный оркестратор пайплайна Отклик (Otklik) v4.0.0."""
 
 from __future__ import annotations
 
@@ -423,7 +423,7 @@ def run_pipeline(
 
     goal_matches = target_matches if (target_matches is not None and target_matches > 0) else None
     logger.info(
-        "=== Старт Отклик (Otklik) v3.0.0 (%s) | run=%s | профилей=%d | dry_run=%s | target_matches=%s | no_ai=%s ===",
+        "=== Старт Отклик (Otklik) v4.0.0 (%s) | run=%s | профилей=%d | dry_run=%s | target_matches=%s | no_ai=%s ===",
         now_str,
         run_id,
         len(profiles),

@@ -29,6 +29,7 @@ interface SettingsViewProps {
   onDeleteProfile: (profileId: string) => Promise<void>;
   onToggleProfile: (profileId: string, enabled: boolean) => Promise<void>;
   onOpenOnboarding: () => void;
+  onOpenResumeRecommendations: () => void;
   onRulesChanged: (rules: LearningRule[]) => void;
   onExamplesChanged: (examples: LetterExample[]) => void;
   onBlacklistChanged: (bl: string[]) => void;
@@ -54,6 +55,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteProfile,
   onToggleProfile,
   onOpenOnboarding,
+  onOpenResumeRecommendations,
   onRulesChanged,
   onExamplesChanged,
   onBlacklistChanged,
@@ -387,6 +389,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onCommitImmediate={handleCommitImmediate}
               onToggleProfile={onToggleProfile}
               onReloadAll={onReloadAll}
+              onOpenResumeRecommendations={onOpenResumeRecommendations}
               onNotify={onNotify}
             />
           )}

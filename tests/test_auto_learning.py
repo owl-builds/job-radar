@@ -142,7 +142,7 @@ def test_migration_v9_to_v10_preserves_data_and_backfills_original_letter(tmp_pa
     db = VacancyDB(db_path)
 
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 12
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert "letter_examples" in tables
         v_cols = {r[1] for r in conn.execute("PRAGMA table_info(vacancies)").fetchall()}

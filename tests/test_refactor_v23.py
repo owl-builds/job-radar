@@ -111,7 +111,7 @@ def test_real_db_copy_non_destructive_migration_preserves_all_vacancies_and_stat
             conn.execute("SELECT COUNT(*) FROM vacancies WHERE user_notes != '' OR dialog_log != ''").fetchone()[0]
         )
 
-    assert ver == SCHEMA_VERSION == 11
+    assert ver == SCHEMA_VERSION == 12
     assert "has_apply_checklist" in cols
     assert "apply_checklist_json" in cols
     assert "letter_warnings_json" in cols

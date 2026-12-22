@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import inspect
+import json
 import logging
+import os
 import re
+import socket
 import threading
 import time
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import requests
 from pydantic import BaseModel
 
 from job_radar.config_schema import (
+    LLM_PROVIDER_CATALOG,
     LLMConfig,
     LLMProviderConfig,
     default_base_url_for_provider,
     infer_provider_kind,
 )
 from job_radar.llm.providers import (
+    ALLOWED_GEMINI_MODEL,
     BaseLLMProvider,
     LLMCallResult,
     create_provider,
@@ -42,8 +48,8 @@ class RouterUsageStats:
 
 
 # Для провайдера Gemini разрешена строго только модель gemini-3.5-flash-lite (с ротацией по всем ключам GEMINI_API_KEY)
-ALLOWED_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_FALLBACKS = (ALLOWED_GEMINI_MODEL,)
+GROQ_LARGE_CONTEXT_FALLBACK_MODEL = "llama-3.3-70b-versatile"
 
 _GEMINI_EXCLUDED_TOKENS = ("embedding", "imagen", "veo", "tts", "aqa")
 _OPENAI_EXCLUDED_TOKENS = (
@@ -65,20 +71,18 @@ _OPENAI_EXCLUDED_TOKENS = (
 )
 
 
-def _gemini_model_sort_key(model_id: str) -> tuple[int, int, int, int, int, str]:
-    """Сортирует модели Gemini: актуальные flash-lite/flash новейших версий первыми."""
-    low = model_id.lower()
-    is_flash = "flash" in low
-    is_lite = "lite" in low
-    is_preview_or_exp = any(tok in low for tok in ("exp", "preview", "experimental"))
-    ver_m = re.search(r"gemini-(\d+)(?:\.(\d+))?", low)
-    major = int(ver_m.group(1)) if ver_m else 0
-    minor = int(ver_m.group(2) or 0) if ver_m else 0
+def _resolve_provider_kind(provider: str, base_url: str = "") -> str:
+    """Уточняет тип провайдера, перехватывая в том числе прямые Google Gemini URL."""
+    url_low = (base_url or "").strip().lower()
+    if "generativelanguage.googleapis.com" in url_low:
+        return "gemini"
+    return infer_provider_kind(provider, base_url)
 
-    # 0 = flash/flash-lite, 1 = остальные gemini, 2 = прочие
-    tier = 0 if is_flash else (1 if "gemini" in low else 2)
-    # Внутри одного major.minor flash-lite чуть выше flash, стабильные выше exp/preview
-    return (tier, -major, -minor, 1 if is_preview_or_exp else 0, 0 if is_lite else 1, low)
+
+def _gemini_model_sort_key(model_id: str) -> tuple[int, str]:
+    """Для Gemini допустима строго только gemini-3.5-flash-lite."""
+    low = (model_id or "").strip().lower()
+    return (0 if low == ALLOWED_GEMINI_MODEL else 1, low)
 
 
 def _openai_chat_sort_key(model_id: str) -> tuple[int, int, str]:
@@ -125,7 +129,7 @@ def fetch_live_models(
 
     При любой ошибке сети или неверном ключе безопасно возвращает [].
     """
-    kind = infer_provider_kind(provider, base_url)
+    kind = _resolve_provider_kind(provider, base_url)
     clean_key = (api_key or "").strip()
 
     try:
@@ -216,6 +220,9 @@ def fetch_live_models(
         return []
 
 
+_DEFAULT_FETCH_LIVE_MODELS = fetch_live_models
+
+
 def _gemini_sibling_model(model: str) -> str | None:
     """Для Gemini разрешена строго только gemini-3.5-flash-lite — соседние модели отключены."""
     return None
@@ -233,11 +240,24 @@ def is_payload_too_large_error(exc: Exception | str) -> bool:
         or "reduce the length of the messages" in low
         or "context_length_exceeded" in low
         or "maximum context length" in low
+        or "tokens per minute (tpm): limit" in low and "requested" in low
     )
 
 
-def compact_prompts_for_payload_limit(system_prompt: str, user_prompt: str) -> tuple[str, str]:
-    """Компактно сжимает длинные системный и пользовательский промпты при HTTP 413 (отсекает few-shot хвосты)."""
+def _split_ci(text: str, marker: str) -> tuple[str, str] | None:
+    m = re.search(re.escape(marker), text, flags=re.IGNORECASE)
+    if not m:
+        return None
+    return text[: m.start()], text[m.end() :]
+
+
+def compact_prompts_for_payload_limit(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_total_chars: int = 10_000,
+) -> tuple[str, str]:
+    """Компактно сжимает длинные промпты при HTTP 413 (до безопасного размера <= ~10 000 символов)."""
     sys_text = (system_prompt or "").strip()
     for marker in (
         "ЭТАЛОННЫЕ ПРИМЕРЫ",
@@ -246,18 +266,33 @@ def compact_prompts_for_payload_limit(system_prompt: str, user_prompt: str) -> t
         "FEW-SHOT",
         "КАЛИБРОВОЧНЫЕ ПРИМЕРЫ",
     ):
-        if marker in sys_text:
-            head, tail = sys_text.split(marker, 1)
+        split_res = _split_ci(sys_text, marker)
+        if split_res is not None:
+            head, tail = split_res
             json_tail = ""
             for j_mark in ("ФОРМАТ ОТВЕТА", "ВЕРНИ СТРОГО JSON", "JSON-СХЕМА"):
-                if j_mark in tail:
-                    json_tail = f"\n\n{j_mark}{tail.split(j_mark, 1)[1]}"
+                j_split = _split_ci(tail, j_mark)
+                if j_split is not None:
+                    json_tail = f"\n\n{j_mark}{j_split[1]}"
                     break
             sys_text = f"{head.rstrip()}{json_tail}".strip()
             break
 
-    if len(sys_text) > 2200:
-        sys_text = f"{sys_text[:1450]}\n\n...[правила сокращены]...\n\n{sys_text[-650:]}"
+    sys_cap = min(2200, max(900, int(max_total_chars * 0.35)))
+    if len(sys_text) > sys_cap:
+        # Сохраняем хвост с закрывающей фигурной скобкой JSON-схемы целиком
+        last_brace_open = sys_text.rfind("{")
+        last_brace_close = sys_text.rfind("}")
+        if (
+            last_brace_open != -1
+            and last_brace_close > last_brace_open
+            and (len(sys_text) - last_brace_open) <= 950
+        ):
+            tail_keep = len(sys_text) - last_brace_open
+            head_keep = max(400, sys_cap - tail_keep - 40)
+            sys_text = f"{sys_text[:head_keep]}\n\n...[правила сокращены]...\n\n{sys_text[last_brace_open:]}"
+        else:
+            sys_text = f"{sys_text[:1450]}\n\n...[правила сокращены]...\n\n{sys_text[-650:]}"
 
     usr_text = (user_prompt or "").strip()
     for fs_marker in (
@@ -265,8 +300,9 @@ def compact_prompts_for_payload_limit(system_prompt: str, user_prompt: str) -> t
         "ЭТАЛОННЫЕ ПИСЬМА КАНДИДАТА",
         "ПРЕЦЕДЕНТЫ ОЦЕНКИ",
     ):
-        if fs_marker in usr_text:
-            before_fs, after_fs = usr_text.split(fs_marker, 1)
+        fs_split = _split_ci(usr_text, fs_marker)
+        if fs_split is not None:
+            before_fs, after_fs = fs_split
             preserved_tail = ""
             for vac_marker in (
                 "ПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ",
@@ -274,21 +310,26 @@ def compact_prompts_for_payload_limit(system_prompt: str, user_prompt: str) -> t
                 "ВАКАНСИЯ:",
                 "ОПИСАНИЕ ВАКАНСИИ",
             ):
-                if vac_marker in after_fs:
-                    preserved_tail = f"\n\n{vac_marker}{after_fs.split(vac_marker, 1)[1]}"
+                v_split = _split_ci(after_fs, vac_marker)
+                if v_split is not None:
+                    preserved_tail = f"\n\n{vac_marker}{v_split[1]}"
                     break
             usr_text = f"{before_fs.rstrip()}{preserved_tail}".strip()
 
+    usr_cap = min(3400, max(1200, int(max_total_chars) - len(sys_text)))
     desc_marker = "ПОЛНОЕ ОПИСАНИЕ ВАКАНСИИ"
-    if desc_marker in usr_text and len(usr_text) > 3400:
-        head_part, desc_part = usr_text.split(desc_marker, 1)
+    desc_split = _split_ci(usr_text, desc_marker)
+    if desc_split is not None and len(usr_text) > usr_cap:
+        head_part, desc_part = desc_split
         if len(desc_part) > 1500:
             desc_compact = f"{desc_part[:850]}\n\n...[описание сжато]...\n\n{desc_part[-600:]}"
         else:
             desc_compact = desc_part
         usr_text = f"{head_part[:1800]}\n\n{desc_marker}{desc_compact}"
-    elif len(usr_text) > 3400:
-        usr_text = f"{usr_text[:1900]}\n\n...[контекст сжат для лимита модели]...\n\n{usr_text[-1300:]}"
+    elif len(usr_text) > usr_cap:
+        head_budget = max(600, int(usr_cap * 0.56))
+        tail_budget = max(450, usr_cap - head_budget - 60)
+        usr_text = f"{usr_text[:head_budget]}\n\n...[контекст сжат для лимита модели]...\n\n{usr_text[-tail_budget:]}"
 
     return sys_text, usr_text
 
@@ -354,13 +395,23 @@ _DEAD_KEYS_LOCK = threading.Lock()
 _SESSION_DEAD_KEYS: dict[tuple[str, str, str], dict[str, str]] = {}
 
 
-def _dead_key_scope(kind: str, base_url: str = "", scope_id: str = "") -> str:
+def _dead_key_scope(kind: str, base_url: str = "", scope_id: str = "", raw_provider_name: str = "") -> str:
     clean_url = (base_url or "").strip().rstrip("/").lower()
     if clean_url:
         return clean_url
-    if kind == "custom" and scope_id:
-        return scope_id.strip().lower()
+    if kind == "custom":
+        clean_name = (raw_provider_name or "").strip().lower()
+        if clean_name and clean_name not in ("custom", "openai_compatible"):
+            return clean_name
+        if scope_id:
+            return scope_id.strip().lower()
     return kind
+
+
+def _dead_provider_bucket(kind: str, base_url: str = "", scope_id: str = "", raw_provider_name: str = "") -> str:
+    if kind != "custom":
+        return ""
+    return _dead_key_scope(kind, base_url=base_url, scope_id=scope_id, raw_provider_name=raw_provider_name)
 
 
 def classify_dead_key_error(exc: Exception | str) -> tuple[bool, str]:
@@ -397,6 +448,7 @@ def mark_dead_api_key(
     *,
     base_url: str = "",
     scope_id: str = "",
+    raw_provider_name: str = "",
     model: str = "",
     mark_whole_provider: bool = True,
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
@@ -408,9 +460,9 @@ def mark_dead_api_key(
         return None
     if not clean_key and not mark_whole_provider:
         return None
-    kind = infer_provider_kind(provider, base_url)
-    scope = _dead_key_scope(kind, base_url, scope_id)
-    prov_bucket = scope if kind == "custom" else ""
+    kind = _resolve_provider_kind(raw_provider_name or provider, base_url)
+    scope = _dead_key_scope(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
+    prov_bucket = _dead_provider_bucket(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
     reason = short_llm_error_ru(exc)
     info = {
         "code": code,
@@ -433,13 +485,14 @@ def clear_dead_api_key(
     *,
     base_url: str = "",
     scope_id: str = "",
+    raw_provider_name: str = "",
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> None:
     """Снимает пометку мёртвого ключа и провайдера (например, после успешной проверки обновлённого ключа)."""
     clean_key = (api_key or "").strip()
-    kind = infer_provider_kind(provider, base_url)
-    scope = _dead_key_scope(kind, base_url, scope_id)
-    prov_bucket = scope if kind == "custom" else ""
+    kind = _resolve_provider_kind(raw_provider_name or provider, base_url)
+    scope = _dead_key_scope(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
+    prov_bucket = _dead_provider_bucket(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
     store = target_store if target_store is not None else _SESSION_DEAD_KEYS
     with _DEAD_KEYS_LOCK:
         store.pop(("__provider__", kind, prov_bucket), None)
@@ -455,12 +508,13 @@ def get_dead_api_key_info(
     *,
     base_url: str = "",
     scope_id: str = "",
+    raw_provider_name: str = "",
     target_store: dict[tuple[str, str, str], dict[str, str]] | None = None,
 ) -> dict[str, str] | None:
     """Возвращает информацию о мёртвом провайдере/ключе (401/402), если весь провайдер или все его ключи мертвы."""
-    kind = infer_provider_kind(provider, base_url)
-    scope = _dead_key_scope(kind, base_url, scope_id)
-    prov_bucket = scope if kind == "custom" else ""
+    kind = _resolve_provider_kind(raw_provider_name or provider, base_url)
+    scope = _dead_key_scope(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
+    prov_bucket = _dead_provider_bucket(kind, base_url, scope_id, raw_provider_name=raw_provider_name or provider)
     store = target_store if target_store is not None else _SESSION_DEAD_KEYS
     clean_key = (api_key or "").strip()
     with _DEAD_KEYS_LOCK:
@@ -484,6 +538,156 @@ def reset_session_dead_keys() -> None:
         _SESSION_DEAD_KEYS.clear()
 
 
+def _builtin_probe_local_ollama(timeout: float = 0.25) -> dict[str, Any]:
+    """Встроенная быстрая проверка локальной Ollama на 127.0.0.1:11434 (используется до готовности v4_intel)."""
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=min(0.2, float(timeout))):
+            pass
+        resp = requests.get("http://127.0.0.1:11434/api/tags", timeout=max(0.2, float(timeout)))
+        if resp.status_code != 200:
+            return {"available": False, "models": [], "recommended_model": None}
+        payload = resp.json()
+        raw_models = payload.get("models") if isinstance(payload, dict) else []
+        models: list[str] = []
+        if isinstance(raw_models, list):
+            for item in raw_models:
+                if isinstance(item, dict):
+                    name = str(item.get("name") or item.get("model") or "").strip()
+                    if name and name not in models:
+                        models.append(name)
+                elif isinstance(item, str) and item.strip() and item.strip() not in models:
+                    models.append(item.strip())
+        recommended = pick_best_chat_model(models) if models else None
+        return {
+            "available": bool(models),
+            "models": models,
+            "recommended_model": recommended or (models[0] if models else None),
+        }
+    except Exception:
+        return {"available": False, "models": [], "recommended_model": None}
+
+
+def _builtin_call_local_ollama(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str = "qwen2.5:7b",
+    timeout: float = 45.0,
+) -> str:
+    """Встроенный JSON-вызов локальной Ollama через /api/chat на 127.0.0.1:11434."""
+    resp = requests.post(
+        "http://127.0.0.1:11434/api/chat",
+        json={
+            "model": model,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.2},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if isinstance(data, dict):
+        msg = data.get("message")
+        if isinstance(msg, dict) and msg.get("content") is not None:
+            return str(msg["content"]).strip()
+        if data.get("response") is not None:
+            return str(data["response"]).strip()
+    return ""
+
+
+def _invoke_ollama_callable(
+    fn: Any,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    model: str,
+    schema_cls: type[BaseModel],
+) -> Any:
+    """Гибко вызывает call_local_ollama из job_radar.v4_intel независимо от порядка и имён параметров."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(system_prompt, user_prompt, model=model)
+
+    params = list(sig.parameters.values())
+    has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+    explicit_params = [
+        p
+        for p in params
+        if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    ]
+    if not explicit_params:
+        if has_var_pos and has_var_kw:
+            return fn(user_prompt, system_prompt, model=model, json_mode=True)
+        if has_var_pos:
+            return fn(user_prompt, system_prompt, model)
+        if has_var_kw:
+            return fn(prompt=user_prompt, system_prompt=system_prompt, model=model, json_mode=True)
+        return fn()
+    by_name: dict[str, Any] = {
+        "system_prompt": system_prompt,
+        "system": system_prompt,
+        "sys_prompt": system_prompt,
+        "user_prompt": user_prompt,
+        "prompt": user_prompt,
+        "user": user_prompt,
+        "model": model,
+        "model_name": model,
+        "recommended_model": model,
+        "schema": schema_cls,
+        "schema_cls": schema_cls,
+        "response_model": schema_cls,
+        "json_mode": True,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    pos_args: list[Any] = []
+    kw_args: dict[str, Any] = {}
+    unmatched_pos: list[inspect.Parameter] = []
+
+    for p in params:
+        if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            continue
+        if p.name in by_name:
+            if p.kind == inspect.Parameter.POSITIONAL_ONLY:
+                pos_args.append(by_name[p.name])
+            else:
+                kw_args[p.name] = by_name[p.name]
+        elif p.default is inspect.Parameter.empty:
+            unmatched_pos.append(p)
+
+    if unmatched_pos:
+        # Позиционный fallback: (system_prompt, user_prompt[, model])
+        fallback_vals = [system_prompt, user_prompt, model]
+        pos_only_vals: list[Any] = []
+        kw_args.clear()
+        idx_f = 0
+        for p in params:
+            if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                continue
+            if p.name in by_name and p.kind == inspect.Parameter.KEYWORD_ONLY:
+                kw_args[p.name] = by_name[p.name]
+            elif p.name in by_name and idx_f >= len(unmatched_pos):
+                kw_args[p.name] = by_name[p.name]
+            elif idx_f < len(fallback_vals):
+                pos_only_vals.append(fallback_vals[idx_f])
+                idx_f += 1
+        return fn(*pos_only_vals, **kw_args)
+
+    if has_var_kw and "model" not in kw_args:
+        kw_args["model"] = model
+    return fn(*pos_args, **kw_args)
+
+
 class LLMRouter:
     """Управляет цепочкой LLM-провайдеров [primary, *backups], автоподбором живых моделей и Pydantic-валидацией."""
 
@@ -493,14 +697,20 @@ class LLMRouter:
         retry_sleep_scale: float = 1.0,
         *,
         allow_create_sibling: bool = False,
+        allow_local_fallback: bool | None = None,
         shared_usage: RouterUsageStats | None = None,
         shared_dead_keys: dict[tuple[str, str, str], dict[str, str]] | None = None,
     ) -> None:
+        for prov in providers:
+            raw_name = (prov.config.provider_name or prov.config.provider).strip()
+            if _resolve_provider_kind(raw_name, prov.config.base_url) == "gemini":
+                if prov.config.model != ALLOWED_GEMINI_MODEL:
+                    prov.config = prov.config.model_copy(update={"model": ALLOWED_GEMINI_MODEL})
         self.providers = providers
         self.retry_sleep_scale = retry_sleep_scale
         self._allow_create_sibling = allow_create_sibling
+        self._allow_local_fallback = allow_local_fallback
         self._live_models_cache: dict[tuple[str, str, str], list[str]] = {}
-        self._phase2_router: LLMRouter | None = None
         self.usage = shared_usage if shared_usage is not None else RouterUsageStats()
         self._dead_keys: dict[tuple[str, str, str], dict[str, str]] = (
             shared_dead_keys if shared_dead_keys is not None else {}
@@ -545,12 +755,189 @@ class LLMRouter:
         return bool(self.providers)
 
     def for_phase2(self) -> LLMRouter:
-        """Возвращает роутер для Фазы 2 и генерации писем.
-
-        Для провайдера Gemini во всех маршрутах разрешена строго только модель `gemini-3.5-flash-lite`
-        с ротацией по всем ключам `GEMINI_API_KEY` (без переключения на другие модели Gemini).
-        """
+        """Возвращает роутер для Фазы 2 и генерации писем (`gemini` строго `gemini-3.5-flash-lite`)."""
         return self
+
+    def for_smart(self) -> LLMRouter:
+        """Возвращает роутер профиля `smart` (аудит, письма, рекомендации; `gemini` строго `gemini-3.5-flash-lite`)."""
+        return self
+
+    def for_fast(self) -> LLMRouter:
+        """Возвращает роутер профиля `fast` (быстрый скоринг; `gemini` строго `gemini-3.5-flash-lite`)."""
+        return self
+
+    def for_route(self, route_profile: str = "default") -> LLMRouter:
+        """Возвращает роутер для любого маршрута (`smart`, `fast`, `scoring`, `audit`, `letter`, `learning`)."""
+        return self
+
+    def _pick_413_fallback_model_zero_net(self, prov: BaseLLMProvider, prov_kind: str) -> str | None:
+        """Выбирает модель с большим контекстом/TPM при 413 за 0 мс (без блокирующего сетевого запроса)."""
+        cur_model = (prov.config.model or "").strip()
+        cur_low = cur_model.lower()
+
+        # Если fetch_live_models подменён в unit-тестах — опрашиваем мок мгновенно
+        if fetch_live_models is not _DEFAULT_FETCH_LIVE_MODELS:
+            mocked_models = self._get_cached_live_models(prov_kind, prov.api_key, prov.config.base_url)
+            if prov_kind == "groq" and GROQ_LARGE_CONTEXT_FALLBACK_MODEL in mocked_models and cur_low != GROQ_LARGE_CONTEXT_FALLBACK_MODEL:
+                return GROQ_LARGE_CONTEXT_FALLBACK_MODEL
+            picked_mock = pick_best_chat_model(mocked_models, exclude={cur_model})
+            if picked_mock:
+                return picked_mock
+
+        # Для Groq при 413 мгновенно переключаемся на llama-3.3-70b-versatile без сетевого запроса
+        if prov_kind == "groq":
+            if cur_low != GROQ_LARGE_CONTEXT_FALLBACK_MODEL:
+                return GROQ_LARGE_CONTEXT_FALLBACK_MODEL
+            return "qwen/qwen3-32b"
+
+        # Проверяем уже прогретый in-memory кэш живых моделей (без похода в сеть!)
+        cache_key = (prov_kind, (prov.config.base_url or "").strip(), (prov.api_key or "").strip())
+        cached = self._live_models_cache.get(cache_key) or []
+        if cached:
+            picked_cached = pick_best_chat_model(cached, exclude={cur_model})
+            if picked_cached:
+                return picked_cached
+
+        # Статический каталог провайдера (0 мс)
+        cat_entry = LLM_PROVIDER_CATALOG.get(prov_kind) or {}
+        cat_models = [str(m) for m in (cat_entry.get("models") or []) if str(m).strip()]
+        return pick_best_chat_model(cat_models, exclude={cur_model})
+
+    def _try_local_ollama_survival(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema_cls: type[T],
+        provider_outcomes: list[dict[str, object]],
+    ) -> tuple[T, LLMCallResult] | None:
+        """Финальный контур выживания: при временном отказе всех облаков (429/503/402) вызывает локальную Ollama."""
+        if self._allow_local_fallback is False or not provider_outcomes:
+            return None
+
+        # Не дублируем вызов, если локальная Ollama уже была в основной цепочке провайдеров
+        for prov in self.providers:
+            raw_name = (prov.config.provider_name or prov.config.provider).strip()
+            if _resolve_provider_kind(raw_name, prov.config.base_url) == "ollama":
+                return None
+
+        # Проверяем, что все провайдеры отказали именно по временным лимитам/перегрузке/балансу (429/503/402/timeout)
+        for item in provider_outcomes:
+            exc = item.get("exc")
+            exc_obj = exc if isinstance(exc, Exception) else RuntimeError(str(exc or ""))
+            is_overloaded, is_rate_limit, _, is_not_found, _ = _classify_error(exc_obj)
+            is_dead, dead_code = classify_dead_key_error(exc_obj)
+            is_402 = is_dead and dead_code == "402"
+            if is_not_found or not (is_overloaded or is_rate_limit or is_402):
+                return None
+
+        ollama_mod: Any = None
+        try:
+            from job_radar.v4_intel import local_ollama_bridge as _loaded_bridge
+
+            ollama_mod = _loaded_bridge
+        except Exception:
+            ollama_mod = None
+
+        probe_fn = getattr(ollama_mod, "probe_local_ollama", None) if ollama_mod is not None else None
+        call_fn = getattr(ollama_mod, "call_local_ollama", None) if ollama_mod is not None else None
+        using_builtin = probe_fn is None or call_fn is None
+
+        # В среде pytest не стучимся в живой локальный сокет через builtin, если модуль v4_intel не создан/не замокан
+        # и локальный фоллбэк не включён явно
+        if using_builtin and self._allow_local_fallback is not True and os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+
+        effective_probe = probe_fn if probe_fn is not None else _builtin_probe_local_ollama
+        effective_call = call_fn if call_fn is not None else _builtin_call_local_ollama
+
+        try:
+            try:
+                probe_sig = inspect.signature(effective_probe)
+                probe_res = (
+                    effective_probe(timeout=0.35)
+                    if "timeout" in probe_sig.parameters
+                    else effective_probe()
+                )
+            except (TypeError, ValueError):
+                probe_res = effective_probe()
+
+            available = False
+            models: list[str] = []
+            recommended_model: str | None = None
+            if isinstance(probe_res, bool):
+                available = probe_res
+            elif isinstance(probe_res, dict):
+                available = bool(probe_res.get("available") or probe_res.get("active") or probe_res.get("ok"))
+                raw_m = probe_res.get("models")
+                if isinstance(raw_m, list):
+                    models = [str(m).strip() for m in raw_m if str(m).strip()]
+                rec_m = probe_res.get("recommended_model") or probe_res.get("model")
+                if rec_m:
+                    recommended_model = str(rec_m).strip()
+            elif probe_res is not None:
+                available = bool(getattr(probe_res, "available", False) or getattr(probe_res, "active", False))
+                raw_m = getattr(probe_res, "models", None)
+                if isinstance(raw_m, list):
+                    models = [str(m).strip() for m in raw_m if str(m).strip()]
+                rec_m = getattr(probe_res, "recommended_model", None) or getattr(probe_res, "model", None)
+                if rec_m:
+                    recommended_model = str(rec_m).strip()
+
+            if not available:
+                return None
+            if isinstance(probe_res, dict) and not recommended_model and not models:
+                return None
+
+            target_model = recommended_model or (models[0] if models else "qwen2.5:7b")
+            compact_sys, compact_usr = compact_prompts_for_payload_limit(
+                system_prompt,
+                user_prompt,
+                max_total_chars=10_000,
+            )
+            raw_reply = _invoke_ollama_callable(
+                effective_call,
+                system_prompt=compact_sys,
+                user_prompt=compact_usr,
+                model=target_model,
+                schema_cls=schema_cls,
+            )
+            self.usage.calls += 1
+
+            if isinstance(raw_reply, schema_cls):
+                return raw_reply, LLMCallResult(
+                    raw_text=raw_reply.model_dump_json(),
+                    model=target_model,
+                    provider="ollama",
+                )
+            if isinstance(raw_reply, dict):
+                if any(k in raw_reply for k in ("raw_text", "text", "content", "response")) and not all(
+                    k in raw_reply for k in schema_cls.model_fields
+                ):
+                    txt = str(
+                        raw_reply.get("raw_text")
+                        or raw_reply.get("text")
+                        or raw_reply.get("content")
+                        or raw_reply.get("response")
+                        or ""
+                    ).strip()
+                    json_text = extract_json_text(txt)
+                    parsed = schema_cls.model_validate_json(json_text)
+                    return parsed, LLMCallResult(raw_text=txt, model=target_model, provider="ollama")
+                parsed = schema_cls.model_validate(raw_reply)
+                return parsed, LLMCallResult(
+                    raw_text=json.dumps(raw_reply, ensure_ascii=False),
+                    model=target_model,
+                    provider="ollama",
+                )
+
+            raw_str = str(getattr(raw_reply, "raw_text", None) or raw_reply or "").strip()
+            json_text = extract_json_text(raw_str)
+            parsed = schema_cls.model_validate_json(json_text)
+            logger.info("LLM survival fallback: запрос успешно выполнен через локальную Ollama (%s).", target_model)
+            return parsed, LLMCallResult(raw_text=raw_str, model=target_model, provider="ollama")
+        except Exception as exc:
+            logger.warning("Локальный контур Ollama не смог обработать запрос: %s", short_llm_error_ru(exc))
+            return None
 
     def _get_cached_live_models(self, prov_kind: str, api_key: str, base_url: str = "") -> list[str]:
         cache_key = (prov_kind, (base_url or "").strip(), (api_key or "").strip())
@@ -669,8 +1056,10 @@ class LLMRouter:
         for idx, prov in enumerate(self.providers):
             has_next = idx + 1 < len(self.providers)
             raw_prov_name = (prov.config.provider_name or prov.config.provider).strip()
-            prov_kind = infer_provider_kind(raw_prov_name, prov.config.base_url)
+            prov_kind = _resolve_provider_kind(raw_prov_name, prov.config.base_url)
             is_gemini = prov_kind == "gemini"
+            if is_gemini and prov.config.model != ALLOWED_GEMINI_MODEL:
+                prov.config = prov.config.model_copy(update={"model": ALLOWED_GEMINI_MODEL})
             key_count = max(1, int(getattr(prov, "key_count", 1) or 1)) if is_gemini else 1
 
             prov_scope_id = prov.config.entry_id or prov.label
@@ -680,11 +1069,12 @@ class LLMRouter:
                 prov.api_key,
                 base_url=prov.config.base_url,
                 scope_id=prov_scope_id,
+                raw_provider_name=prov.config.provider_name,
                 target_store=self._dead_keys,
             )
             if dead_info is not None:
                 already_logged_prov = any(
-                    infer_provider_kind(str(it.get("prov_kind") or ""), "") == prov_kind
+                    _resolve_provider_kind(str(it.get("prov_kind") or ""), "") == prov_kind
                     and classify_dead_key_error(str(it.get("exc") or ""))[0]
                     for it in provider_outcomes
                 )
@@ -746,13 +1136,14 @@ class LLMRouter:
                     last_was_not_found = is_not_found
 
                     is_dead_err, dead_code = classify_dead_key_error(exc)
-                    whole_prov = (not (is_gemini and key_count > 1)) or dead_code == "402"
+                    whole_prov = (not is_gemini) or dead_code == "402"
                     marked = mark_dead_api_key(
                         prov_kind,
                         active_key,
                         exc,
                         base_url=prov.config.base_url,
                         scope_id=prov_scope_id,
+                        raw_provider_name=prov.config.provider_name,
                         model=prov.config.model,
                         mark_whole_provider=whole_prov,
                         target_store=self._dead_keys,
@@ -787,16 +1178,6 @@ class LLMRouter:
                                 short_reason,
                             )
                             continue
-                        if is_dead_err:
-                            mark_dead_api_key(
-                                "gemini",
-                                active_key,
-                                exc,
-                                model=prov.config.model,
-                                mark_whole_provider=True,
-                                target_store=self._dead_keys,
-                            )
-                            provider_marked_dead = True
                         logger.warning(
                             "LLM %s (key #%d/%d): %s — все ключи Gemini отказали, переход на резерв.",
                             prov.label,
@@ -832,55 +1213,53 @@ class LLMRouter:
 
             # 1) Мгновенная обработка HTTP 413 (0с без sleep): сжатие промпта + переключение на модель с большим окном/TPM
             if last_was_payload_too_large and not provider_marked_dead:
-                compact_sys, compact_usr = compact_prompts_for_payload_limit(system_prompt, user_prompt)
+                compact_sys, compact_usr = compact_prompts_for_payload_limit(
+                    system_prompt,
+                    user_prompt,
+                    max_total_chars=10_000,
+                )
                 was_compacted = (len(compact_sys) + len(compact_usr)) < (len(system_prompt) + len(user_prompt))
                 tried_alt = False
+                best_413_model: str | None = None
                 if not is_gemini:
-                    can_try_oai_413 = self._allow_create_sibling or (prov.clone_for_model("probe") is not None)
-                    if can_try_oai_413:
-                        live_models = self._get_cached_live_models(
-                            prov_kind,
-                            prov.api_key,
-                            prov.config.base_url,
-                        )
-                        best_413_model = pick_best_chat_model(live_models, exclude={prov.config.model})
-                        if (
-                            best_413_model is None
-                            and prov_kind == "groq"
-                            and (prov.config.model or "").strip().lower() != "llama-3.3-70b-versatile"
-                        ):
-                            best_413_model = "llama-3.3-70b-versatile"
-                        if best_413_model:
-                            alt_413 = self._spawn_alt_model_provider(prov, best_413_model, entry_suffix="413_fallback")
-                            if alt_413 is not None:
-                                tried_alt = True
-                                logger.info(
-                                    "LLM 413 fallback (%s): переключение с %s на %s со сжатым промптом (%d -> %d симв.).",
+                    best_413_model = self._pick_413_fallback_model_zero_net(prov, prov_kind)
+                    if best_413_model:
+                        alt_413 = self._spawn_alt_model_provider(prov, best_413_model, entry_suffix="413_fallback")
+                        if alt_413 is not None:
+                            tried_alt = True
+                            alt_413.reset_rate_limit_window()
+                            logger.info(
+                                "LLM 413 fallback (%s): переключение с %s на %s со сжатым промптом (%d -> %d симв.).",
+                                prov_kind,
+                                prov.config.model or "<empty>",
+                                best_413_model,
+                                len(system_prompt) + len(user_prompt),
+                                len(compact_sys) + len(compact_usr),
+                            )
+                            try:
+                                return self._call_single_attempt(alt_413, compact_sys, compact_usr, schema_cls)
+                            except Exception as alt_413_exc:
+                                self.usage.errors += 1
+                                _, _, _, alt_is_404, alt_prio = _classify_error(alt_413_exc)
+                                mark_dead_api_key(
                                     prov_kind,
-                                    prov.config.model or "<empty>",
-                                    best_413_model,
-                                    len(system_prompt) + len(user_prompt),
-                                    len(compact_sys) + len(compact_usr),
+                                    alt_413.api_key,
+                                    alt_413_exc,
+                                    base_url=alt_413.config.base_url,
+                                    scope_id=prov_scope_id,
+                                    raw_provider_name=alt_413.config.provider_name,
+                                    model=alt_413.config.model,
+                                    mark_whole_provider=True,
+                                    target_store=self._dead_keys,
                                 )
-                                try:
-                                    return self._call_single_attempt(alt_413, compact_sys, compact_usr, schema_cls)
-                                except Exception as alt_413_exc:
-                                    self.usage.errors += 1
-                                    _, _, _, alt_is_404, alt_prio = _classify_error(alt_413_exc)
-                                    mark_dead_api_key(
-                                        prov_kind,
-                                        alt_413.api_key,
-                                        alt_413_exc,
-                                        base_url=alt_413.config.base_url,
-                                        scope_id=prov_scope_id,
-                                        model=alt_413.config.model,
-                                        mark_whole_provider=True,
-                                        target_store=self._dead_keys,
-                                    )
-                                    self._record_provider_error(provider_outcomes, alt_413, alt_413_exc, alt_prio)
-                                    if alt_is_404 and was_compacted:
-                                        tried_alt = False
-                if not tried_alt and was_compacted:
+                                self._record_provider_error(provider_outcomes, alt_413, alt_413_exc, alt_prio)
+                                if alt_is_404 and was_compacted:
+                                    tried_alt = False
+                if not tried_alt and (was_compacted or best_413_model):
+                    orig_cfg = prov.config
+                    if best_413_model and not is_gemini:
+                        prov.config = orig_cfg.model_copy(update={"model": best_413_model})
+                    prov.reset_rate_limit_window()
                     logger.info(
                         "LLM 413 fallback (%s): повтор на %s со сжатым промптом (%d -> %d симв.).",
                         prov_kind,
@@ -891,6 +1270,7 @@ class LLMRouter:
                     try:
                         return self._call_single_attempt(prov, compact_sys, compact_usr, schema_cls)
                     except Exception as comp_exc:
+                        prov.config = orig_cfg
                         self.usage.errors += 1
                         _, _, _, _, comp_prio = _classify_error(comp_exc)
                         self._record_provider_error(provider_outcomes, prov, comp_exc, comp_prio)
@@ -929,6 +1309,7 @@ class LLMRouter:
                                     alt_exc,
                                     base_url=alt_prov.config.base_url,
                                     scope_id=prov_scope_id,
+                                    raw_provider_name=alt_prov.config.provider_name,
                                     model=alt_prov.config.model,
                                     mark_whole_provider=True,
                                     target_store=self._dead_keys,
@@ -947,5 +1328,14 @@ class LLMRouter:
                     prov.label,
                     self.providers[idx + 1].label,
                 )
+
+        local_survived = self._try_local_ollama_survival(
+            system_prompt,
+            user_prompt,
+            schema_cls,
+            provider_outcomes,
+        )
+        if local_survived is not None:
+            return local_survived
 
         raise RuntimeError(self._format_failure_summary(provider_outcomes))

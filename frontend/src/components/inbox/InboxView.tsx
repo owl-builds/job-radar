@@ -8,9 +8,11 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   EyeOff,
   Globe,
+  Layers,
   Loader2,
   MoreHorizontal,
   RefreshCw,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import type {
+  DuplicateSibling,
   LearningRule,
   LearningScope,
   LetterExample,
@@ -42,6 +45,7 @@ import {
   normalizeLetterCompare,
   parseDeepAudit,
 } from "../../utils/vacancy";
+import { formatDuplicateBadgeLabel, normalizeDuplicateSiblings } from "../../utils/v4";
 import type { InboxFilters } from "../layout/Sidebar";
 
 type CentralTabId = "summary" | "description" | "company";
@@ -112,6 +116,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [guardNotice, setGuardNotice] = useState("");
   const [showChecklistDetails, setShowChecklistDetails] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [dupPopoverOpen, setDupPopoverOpen] = useState(false);
+  const [dupAlignRight, setDupAlignRight] = useState(false);
+  const [fetchedDuplicatesMap, setFetchedDuplicatesMap] = useState<
+    Record<number, { count: number; siblings: DuplicateSibling[] }>
+  >({});
 
   // Вкладка «Пожелания для ИИ»
   const [critiqueText, setCritiqueText] = useState("");
@@ -126,6 +135,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  const dupRef = useRef<HTMLDivElement>(null);
+  const centerScrollRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (saveTimerRef.current) {
@@ -138,6 +149,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
     setGuardNotice("");
     setShowChecklistDetails(false);
     setMoreMenuOpen(false);
+    setDupPopoverOpen(false);
     setCritiqueResult(null);
     setStudioTab("letter");
     if (pendingConfirmId !== null && pendingConfirmId !== activeVacancy?.id) {
@@ -146,15 +158,57 @@ export const InboxView: React.FC<InboxViewProps> = ({
   }, [activeVacancy?.id, activeVacancy?.cover_letter]);
 
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen && !dupPopoverOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+      if (moreMenuOpen && moreRef.current && !moreRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false);
+      }
+      if (dupPopoverOpen && dupRef.current && !dupRef.current.contains(e.target as Node)) {
+        setDupPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMoreMenuOpen(false);
+        setDupPopoverOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [moreMenuOpen]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen, dupPopoverOpen]);
+
+  // Если у вакансии пришёл duplicate_count >= 2 без inline duplicate_siblings, тихо догружаем из /api/v4/duplicates
+  useEffect(() => {
+    if (!activeVacancy) return;
+    const count = activeVacancy.duplicate_count ?? 0;
+    const hasInline = Array.isArray(activeVacancy.duplicate_siblings) && activeVacancy.duplicate_siblings.length > 0;
+    if (count < 2 || hasInline || fetchedDuplicatesMap[activeVacancy.id]) return;
+
+    let cancelled = false;
+    api
+      .getVacancyDuplicates(activeVacancy.id, activeVacancy.profile_id)
+      .then((res) => {
+        if (cancelled) return;
+        setFetchedDuplicatesMap((prev) => ({
+          ...prev,
+          [activeVacancy.id]: {
+            count: res.duplicate_count,
+            siblings: normalizeDuplicateSiblings(res.duplicate_siblings, activeVacancy),
+          },
+        }));
+      })
+      .catch(() => {
+        // Если /api/v4/duplicates недоступен, оставляем без бейджа
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVacancy, fetchedDuplicatesMap]);
 
   const audit = useMemo(
     () => (activeVacancy ? parseDeepAudit(activeVacancy.deep_audit_json) : null),
@@ -173,6 +227,22 @@ export const InboxView: React.FC<InboxViewProps> = ({
     () => (activeVacancy ? formatDescriptionBlocks(activeVacancy.description) : []),
     [activeVacancy],
   );
+
+  const duplicateSiblings = useMemo(() => {
+    if (!activeVacancy) return [];
+    const inline = normalizeDuplicateSiblings(activeVacancy.duplicate_siblings, activeVacancy);
+    if (inline.length > 0) return inline;
+    return fetchedDuplicatesMap[activeVacancy.id]?.siblings ?? [];
+  }, [activeVacancy, fetchedDuplicatesMap]);
+
+  const effectiveDuplicateCount = useMemo(() => {
+    if (!activeVacancy) return 0;
+    return Math.max(
+      activeVacancy.duplicate_count ?? 0,
+      fetchedDuplicatesMap[activeVacancy.id]?.count ?? 0,
+      duplicateSiblings.length > 0 ? duplicateSiblings.length + 1 : 0,
+    );
+  }, [activeVacancy, fetchedDuplicatesMap, duplicateSiblings.length]);
 
   const placeholders = useMemo(() => detectLetterPlaceholders(letterDraft), [letterDraft]);
   const backendWarnings = activeVacancy?.letter_warnings ?? [];
@@ -438,7 +508,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
               "Попробуйте ослабить порог совпадения или сбросить выбранные фильтры в левой панели."
             ) : (
               <>
-                Радар проверил {enabledSourcesCount || 6} площадок
+                Радар проверил {enabledSourcesCount || 10} площадок
                 {lastCheckHHMM ? ` в ${lastCheckHHMM}` : ""}.{" "}
                 {schedulerInfo?.configured && nextCheckHHMM
                   ? `Следующая автоматическая проверка запустится в ${nextCheckHHMM}.`
@@ -594,6 +664,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const emp = audit?.employer_info;
   const hasTest = Boolean(activeVacancy.has_test);
   const isConfirming = pendingConfirmId === activeVacancy.id;
+  const handleToggleDupPopover = () => {
+    if (!dupPopoverOpen && dupRef.current && centerScrollRef.current) {
+      const btnRect = dupRef.current.getBoundingClientRect();
+      const mainRect = centerScrollRef.current.getBoundingClientRect();
+      setDupAlignRight(btnRect.left + 324 > mainRect.right - 12);
+    }
+    setDupPopoverOpen((v) => !v);
+  };
+
   const isVerifiedCompany = emp?.trusted === true || activeVerdict?.tone === "high";
   const hasSavedAudit = Boolean(
     audit && (audit.employer_summary || audit.honest_fit?.length || audit.questions_for_hr?.length),
@@ -619,7 +698,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
       style={{ backgroundColor: "var(--bg-canvas)" }}
     >
       {/* Центральный лист вакансии: занимает всю ширину minmax(0, 1fr) с явно видимым 8px скроллбаром */}
-      <main data-testid="inbox-center-scroll" className="flex-1 min-w-0 h-full overflow-y-auto visible-scroll px-9 py-5">
+      <main
+        ref={centerScrollRef}
+        data-testid="inbox-center-scroll"
+        className="flex-1 min-w-0 h-full overflow-y-auto visible-scroll px-9 py-5"
+      >
         <div className="w-full space-y-4.5 pb-6">
           {/* 1. Единая чистая верхняя строка: метаданные слева + тихие действия справа */}
           <div className="flex items-center justify-between gap-4 text-[13.5px]">
@@ -750,7 +833,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
           {/* 3. Плашка главных условий */}
           <div
-            className="inline-flex flex-wrap items-center gap-x-3.5 gap-y-2 px-4.5 py-2.5 rounded-xl border text-[14px]"
+            className="inline-flex flex-wrap items-center gap-x-3.5 gap-y-2 px-4.5 py-2.5 rounded-xl border text-[14px] overflow-visible"
             style={{
               backgroundColor: "var(--bg-conditions)",
               borderColor: "var(--border-hairline)",
@@ -785,6 +868,84 @@ export const InboxView: React.FC<InboxViewProps> = ({
               >
                 Есть анкета на сайте
               </span>
+            )}
+            {effectiveDuplicateCount >= 2 && duplicateSiblings.length > 0 && (
+              <div className="relative inline-flex" ref={dupRef}>
+                <button
+                  type="button"
+                  data-testid="btn-duplicates-badge"
+                  onClick={handleToggleDupPopover}
+                  className="h-7 px-2.5 rounded-lg border text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity hover:opacity-90"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--accent-soft-border)",
+                    color: "var(--accent-soft-text)",
+                  }}
+                >
+                  <Layers size={13} strokeWidth={2} className="shrink-0" />
+                  <span>{formatDuplicateBadgeLabel(duplicateSiblings.length)}</span>
+                  <ChevronDown
+                    size={12.5}
+                    strokeWidth={2.1}
+                    className={`shrink-0 transition-transform ${dupPopoverOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+
+                {dupPopoverOpen && (
+                  <div
+                    data-testid="duplicates-popover"
+                    className={`absolute top-full mt-2 ${dupAlignRight ? "right-0" : "left-0"} w-[312px] max-h-[260px] overflow-y-auto visible-scroll rounded-xl border divide-y z-40 animate-fade-up`}
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                      boxShadow: "var(--shadow-popover)",
+                    }}
+                  >
+                    <div
+                      className="px-3.5 py-2.5 text-[12.5px] font-semibold"
+                      style={{ color: "var(--text-secondary)", borderColor: "var(--border-hairline)" }}
+                    >
+                      Копии этой вакансии на других сайтах
+                    </div>
+                    {duplicateSiblings.map((sib, idx) => (
+                      <div
+                        key={`${sib.source}-${sib.url}-${idx}`}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                        style={{ borderColor: "var(--border-hairline)" }}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div
+                            className="text-[13.5px] font-semibold truncate"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {formatSourceLabel(sib.source) || "Другая площадка"}
+                          </div>
+                          <div
+                            className="text-[12.5px] truncate tabular-nums"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            {sib.salary || "Зарплата не указана"}
+                          </div>
+                        </div>
+
+                        {sib.url && (
+                          <a
+                            href={sib.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setDupPopoverOpen(false)}
+                            className="inline-flex items-center gap-1 text-[12.5px] font-semibold whitespace-nowrap hover:underline shrink-0"
+                            style={{ color: "var(--accent-soft-text)" }}
+                          >
+                            <span>Открыть там</span>
+                            <ArrowUpRight size={13} strokeWidth={2.1} />
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -1461,7 +1622,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
               </div>
             ) : allWarnings.length > 0 ? (
               <div
-                className="rounded-xl border px-4 py-2.5 text-[13px] space-y-1 shrink-0 max-h-[116px] overflow-y-auto"
+                className="rounded-xl border px-4 py-2.5 text-[13px] space-y-1 shrink-0 max-h-[148px] overflow-y-auto"
                 style={{
                   backgroundColor: "var(--status-mid-bg)",
                   borderColor: "var(--status-mid-border)",
@@ -1598,7 +1759,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
             {critiqueResult && (
               <div
-                className="rounded-xl border p-3 space-y-1.5 text-[13px] shrink-0 max-h-[110px] overflow-y-auto"
+                className="rounded-xl border p-3 space-y-1.5 text-[13px] shrink-0 max-h-[148px] overflow-y-auto"
                 style={{
                   backgroundColor: "var(--status-high-bg)",
                   borderColor: "var(--status-high-border)",
@@ -1644,7 +1805,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   void onConfirmApplied(activeVacancy);
                 }}
                 className="h-12 px-4 rounded-xl text-[14.5px] font-semibold text-white transition-opacity hover:opacity-92"
-                style={{ backgroundColor: "#16A34A" }}
+                style={{ backgroundColor: "var(--status-high-solid)" }}
               >
                 Да, в мои отклики
               </button>
