@@ -25,16 +25,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_v3_rebranding_and_backend_backwards_compatibility() -> None:
-    assert __version__ == "4.3.0"
+    assert __version__ == "4.3.1"
 
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "4.3.0"' in pyproject
+    assert 'version = "4.3.1"' in pyproject
     assert "Отклик" in pyproject and "Otklik" in pyproject
 
     start_bat = (ROOT / "start_setup.bat").read_text(encoding="utf-8")
     run_bat = (ROOT / "run_radar.bat").read_text(encoding="utf-8")
-    assert "Otklik v4.3.0" in start_bat
-    assert "Otklik v4.3.0" in run_bat
+    assert "Otklik v4.3.1" in start_bat
+    assert "Otklik v4.3.1" in run_bat
 
     # Обратная совместимость критических системных имён
     assert (ROOT / "job_radar").is_dir()

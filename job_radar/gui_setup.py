@@ -113,6 +113,7 @@ from job_radar.v4_api import (
 from job_radar.v42_filters_api import compute_source_health
 from job_radar.v43_clipper_api import (
     CLIPPER_PORT_POOL,
+    CLIPPER_ROUTES,
     DEFAULT_CLIPPER_PORT,
     get_clipper_cors_headers,
     handle_v43_clipper_options,
@@ -3042,17 +3043,19 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
 
             if path.startswith("/api/v4/"):
                 client_ip = str(self.client_address[0]) if getattr(self, "client_address", None) else None
+                srv_port = int(getattr(self.server, "server_port", 0) or self.server.server_address[1] or DEFAULT_CLIPPER_PORT)
                 v4_res = handle_v4_get(
                     self.path,
                     base_dir=base_dir,
                     resolve_db_fn=_resolve_db_and_output,
                     resolve_profile_router_fn=_resolve_profile_and_router,
                     client_ip=client_ip,
+                    server_port=srv_port,
                 )
                 if v4_res is not None:
                     cors_hdrs = (
                         get_clipper_cors_headers(self.headers.get("Origin"))
-                        if path.startswith("/api/v4/clipper/")
+                        if path in CLIPPER_ROUTES
                         else None
                     )
                     self._send_json(v4_res[0], v4_res[1], extra_headers=cors_hdrs)
@@ -3071,7 +3074,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             except Exception as exc:
                 cors_hdrs = (
                     get_clipper_cors_headers(self.headers.get("Origin"))
-                    if path.startswith("/api/v4/clipper/")
+                    if path in CLIPPER_ROUTES
                     else None
                 )
                 self._send_json(
@@ -4683,7 +4686,7 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                 if v4_res is not None:
                     cors_hdrs = (
                         get_clipper_cors_headers(self.headers.get("Origin"))
-                        if path.startswith("/api/v4/clipper/")
+                        if path in CLIPPER_ROUTES
                         else None
                     )
                     self._send_json(v4_res[0], v4_res[1], extra_headers=cors_hdrs)

@@ -1,4 +1,4 @@
-# Отклик (`Otklik`) v4.3.0
+# Отклик (`Otklik`) v4.3.1
 
 [![CI](https://github.com/owl-builds/job-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/owl-builds/job-radar/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -42,7 +42,7 @@ python main.py --gui
 
 ---
 
-## Что умеет Отклик v4.3.0
+## Что умеет Отклик v4.3.1
 
 ```mermaid
 flowchart LR
@@ -81,7 +81,7 @@ flowchart LR
 
 ---
 
-## Архитектура `v4.3.0` (для разработчиков)
+## Архитектура `v4.3.1` (для разработчиков)
 
 Проект спроектирован как локальное настольное веб-приложение с нулевой зависимостью от Node.js у конечного пользователя: фронтенд заранее скомпилирован в статический бандл `job_radar/web_dist/`, который раздаётся многопоточным `ThreadingHTTPServer` из стандартной библиотеки Python под управлением системного трея Windows (`desktop/`). Полная техническая карта слоёв доступна в [`docs/v4/ARCHITECTURE_V4.md`](docs/v4/ARCHITECTURE_V4.md).
 

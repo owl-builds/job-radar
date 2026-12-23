@@ -681,6 +681,42 @@ export interface ClipperPingResponse {
   active_profile_id: string;
 }
 
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  exe_path: string;
+  extensions_url: string;
+  is_default: boolean;
+  is_installed: boolean;
+}
+
+export interface ClipperInstallInfoResponse {
+  ok: boolean;
+  extension_exists: boolean;
+  extension_path: string;
+  browsers: DetectedBrowser[];
+  any_installed: boolean;
+  port: number;
+}
+
+export interface ClipperInstallLaunchResponse {
+  ok: boolean;
+  browser_id?: string;
+  browser_name?: string;
+  extensions_url?: string;
+  extension_path?: string;
+  clipboard_copied?: boolean;
+  folder_opened?: boolean;
+  error?: string;
+}
+
+export interface ClipperOpenFolderResponse {
+  ok: boolean;
+  extension_path?: string;
+  folder_opened?: boolean;
+  error?: string;
+}
+
 export type SimulatorMode = "warmup" | "hr" | "tech" | "tricky";
 export type HrReplyTone = "short" | "confident" | "clarify";
 

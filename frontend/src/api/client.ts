@@ -1,6 +1,9 @@
 import type {
   AiTaskSnapshot,
   AppStateResponse,
+  ClipperInstallInfoResponse,
+  ClipperInstallLaunchResponse,
+  ClipperOpenFolderResponse,
   ClipperPingResponse,
   CompanyBlacklistV4Response,
   DeepAudit,
@@ -682,6 +685,24 @@ export const api = {
 
   getClipperPing(): Promise<ClipperPingResponse> {
     return requestJson<ClipperPingResponse>("/api/v4/clipper/ping");
+  },
+
+  getClipperInstallInfo(): Promise<ClipperInstallInfoResponse> {
+    return requestJson<ClipperInstallInfoResponse>("/api/v4/clipper/install-info");
+  },
+
+  launchClipperInstall(payload: {
+    browser_id: string;
+    open_folder?: boolean;
+  }): Promise<ClipperInstallLaunchResponse> {
+    return postJson<ClipperInstallLaunchResponse>(
+      "/api/v4/clipper/install-launch",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  openClipperFolder(): Promise<ClipperOpenFolderResponse> {
+    return postJson<ClipperOpenFolderResponse>("/api/v4/clipper/open-folder", {});
   },
 
   requestInterviewSimQuestion(payload: SimulatorQuestionPayload): Promise<SimulatorQuestionResponse> {

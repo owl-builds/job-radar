@@ -6,7 +6,7 @@ cd /d "%APP_DIR%"
 
 if exist "%APP_DIR%\.venv\Scripts\pythonw.exe" goto check_deps
 
-echo === Otklik v4.3.0 Desktop Setup ===
+echo === Otklik v4.3.1 Desktop Setup ===
 set "SYS_PY="
 where python >nul 2>&1
 if not errorlevel 1 (

@@ -1034,6 +1034,7 @@ def handle_v4_get(
     resolve_db_fn: Callable[[Path], tuple[VacancyDB, Path]],
     resolve_profile_router_fn: Callable[..., tuple[ProfileConfig, LLMRouter | None, Any]],
     client_ip: str | None = None,
+    server_port: int | None = None,
 ) -> tuple[dict[str, Any], int] | None:
     """Обрабатывает GET-маршруты /api/v4/*. Возвращает (payload, http_status) или None."""
     parsed = urlparse(raw_url_path)
@@ -1055,11 +1056,13 @@ def handle_v4_get(
         if upd_get is not None:
             return upd_get
 
-    if path == "/api/v4/clipper/ping":
+    if path in ("/api/v4/clipper/ping", "/api/v4/clipper/install-info"):
         clip_get = handle_v43_clipper_get(
             raw_url_path,
             base_dir=base_dir,
             resolve_profile_router_fn=resolve_profile_router_fn,
+            client_ip=client_ip,
+            server_port=server_port,
         )
         if clip_get is not None:
             return clip_get
@@ -1214,7 +1217,11 @@ def handle_v4_post(
             return upd_post
         return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
 
-    if path == "/api/v4/clipper/analyze":
+    if path in (
+        "/api/v4/clipper/analyze",
+        "/api/v4/clipper/install-launch",
+        "/api/v4/clipper/open-folder",
+    ):
         clip_post = handle_v43_clipper_post(
             raw_url_path,
             safe_body,
@@ -1222,6 +1229,7 @@ def handle_v4_post(
             resolve_db_fn=resolve_db_fn,
             resolve_profile_router_fn=resolve_profile_router_fn,
             append_log=append_log,
+            client_ip=client_ip,
         )
         if clip_post is not None:
             return clip_post

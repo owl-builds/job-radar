@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Отклик Клиппер",
   "short_name": "Отклик",
-  "version": "4.3.0",
+  "version": "4.3.1",
   "description": "Оценка вакансии и черновик честного сопроводительного письма через локальный Отклик.",
   "permissions": [
     "activeTab",

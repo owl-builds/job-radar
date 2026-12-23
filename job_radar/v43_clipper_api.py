@@ -19,6 +19,12 @@ from job_radar.config_schema import (
     load_runtime_settings,
     sanitize_profile_id,
 )
+from job_radar.extension_installer import (
+    detect_chromium_browsers,
+    launch_browser_extension_install,
+    open_extension_folder,
+    resolve_extension_dir,
+)
 from job_radar.llm.auditor import generate_cover_letter_for_vacancy
 from job_radar.llm.letter_guard import (
     _resolve_profile_gender_and_lang,
@@ -32,6 +38,13 @@ logger = logging.getLogger(__name__)
 CLIPPER_ROUTES: tuple[str, ...] = (
     "/api/v4/clipper/ping",
     "/api/v4/clipper/analyze",
+)
+CLIPPER_INSTALLER_GET_ROUTES: tuple[str, ...] = (
+    "/api/v4/clipper/install-info",
+)
+CLIPPER_INSTALLER_POST_ROUTES: tuple[str, ...] = (
+    "/api/v4/clipper/install-launch",
+    "/api/v4/clipper/open-folder",
 )
 DEFAULT_CLIPPER_PORT = 18765
 CLIPPER_PORT_POOL: tuple[int, ...] = (18765, 18766, 18767, 18768, 18769)
@@ -52,11 +65,14 @@ def _compute_web_dist_hash(base_dir: Path | None = None) -> str:
 _STARTUP_WEB_DIST_HASH = _compute_web_dist_hash()
 
 __all__ = [
+    "CLIPPER_INSTALLER_GET_ROUTES",
+    "CLIPPER_INSTALLER_POST_ROUTES",
     "CLIPPER_PORT_POOL",
     "CLIPPER_ROUTES",
     "DEFAULT_CLIPPER_PORT",
     "get_clipper_cors_headers",
     "handle_clipper_analyze",
+    "handle_clipper_install_info",
     "handle_clipper_ping",
     "handle_v43_clipper_get",
     "handle_v43_clipper_options",
@@ -607,14 +623,57 @@ def handle_v43_clipper_options(
     return (headers, HTTPStatus.NO_CONTENT)
 
 
+def _is_loopback_client(client_ip: str | None) -> bool:
+    if not client_ip:
+        return True
+    ip = str(client_ip).strip().lower()
+    return ip in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+
+def handle_clipper_install_info(
+    base_dir: Path,
+    *,
+    port: int = DEFAULT_CLIPPER_PORT,
+) -> dict[str, Any]:
+    """Собирает данные для мастера быстрой установки «Отклик Клиппер»."""
+    ext_dir = resolve_extension_dir(base_dir)
+    ext_exists = False
+    try:
+        ext_exists = (ext_dir / "manifest.json").is_file()
+    except OSError:
+        ext_exists = False
+
+    browsers = detect_chromium_browsers(base_dir)
+    any_installed = any(bool(b.get("is_installed")) for b in browsers)
+    return {
+        "ok": True,
+        "extension_exists": ext_exists,
+        "extension_path": str(ext_dir),
+        "browsers": browsers,
+        "any_installed": any_installed,
+        "port": int(port or DEFAULT_CLIPPER_PORT),
+    }
+
+
 def handle_v43_clipper_get(
     raw_url_path: str,
     *,
     base_dir: Path,
     resolve_profile_router_fn: Callable[..., tuple[Any, Any, Any]] | None = None,
+    client_ip: str | None = None,
+    server_port: int | None = None,
 ) -> tuple[dict[str, Any], int] | None:
-    """Обрабатывает `GET /api/v4/clipper/ping`."""
+    """Обрабатывает `GET /api/v4/clipper/ping` и `GET /api/v4/clipper/install-info`."""
     path = raw_url_path.split("?", 1)[0]
+    if path == "/api/v4/clipper/install-info":
+        if not _is_loopback_client(client_ip):
+            return (
+                {"ok": False, "error": "Установщик расширения доступен только локально (127.0.0.1)."},
+                HTTPStatus.FORBIDDEN,
+            )
+        port_val = int(server_port) if server_port else DEFAULT_CLIPPER_PORT
+        return (handle_clipper_install_info(base_dir, port=port_val), HTTPStatus.OK)
+
     if path != "/api/v4/clipper/ping":
         return None
 
@@ -642,13 +701,42 @@ def handle_v43_clipper_post(
     resolve_db_fn: Callable[[Path], tuple[Any, Path]],
     resolve_profile_router_fn: Callable[..., tuple[Any, Any, Any]] | None = None,
     append_log: Callable[[str], None] | None = None,
+    client_ip: str | None = None,
 ) -> tuple[dict[str, Any], int] | None:
-    """Обрабатывает `POST /api/v4/clipper/analyze`."""
+    """Обрабатывает `POST /api/v4/clipper/{analyze,install-launch,open-folder}`."""
     path = raw_url_path.split("?", 1)[0]
+    safe_body = body if isinstance(body, dict) else {}
+
+    if path in CLIPPER_INSTALLER_POST_ROUTES:
+        if not _is_loopback_client(client_ip):
+            return (
+                {"ok": False, "error": "Установщик расширения доступен только локально (127.0.0.1)."},
+                HTTPStatus.FORBIDDEN,
+            )
+        if path == "/api/v4/clipper/open-folder":
+            res_folder = open_extension_folder(base_dir)
+            status_folder = HTTPStatus.OK if res_folder.get("ok") else HTTPStatus.BAD_REQUEST
+            if res_folder.get("ok") and append_log is not None:
+                append_log("[CLIPPER] Открыта папка extension в Проводнике Windows.")
+            return (res_folder, status_folder)
+
+        browser_id = str(safe_body.get("browser_id") or "").strip()
+        open_folder = _parse_bool(safe_body.get("open_folder"), default=True)
+        res_launch = launch_browser_extension_install(
+            browser_id,
+            base_dir=base_dir,
+            open_folder=open_folder,
+        )
+        status_launch = HTTPStatus.OK if res_launch.get("ok") else HTTPStatus.BAD_REQUEST
+        if res_launch.get("ok") and append_log is not None:
+            append_log(
+                f"[CLIPPER] Открыта страница расширений {res_launch.get('browser_name')} "
+                f"({res_launch.get('extensions_url')})."
+            )
+        return (res_launch, status_launch)
+
     if path != "/api/v4/clipper/analyze":
         return None
-
-    safe_body = body if isinstance(body, dict) else {}
     try:
         db_inst, _ = resolve_db_fn(base_dir)
         raw_pid = str(safe_body.get("profile_id") or "").strip()

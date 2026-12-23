@@ -10,6 +10,7 @@ import type {
 import { ResumeProfileTab } from "./ResumeProfileTab";
 import { AiMemoryTab } from "./AiMemoryTab";
 import { AutopilotTab } from "./AutopilotTab";
+import { ClipperInstallModal } from "./ClipperInstallModal";
 import { KeysTelegramTab } from "./KeysTelegramTab";
 
 export type SettingsTabId = "profile" | "memory" | "autopilot" | "keys";
@@ -110,18 +111,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (savedBadgeTimerRef.current) window.clearTimeout(savedBadgeTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!clipperGuideOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setClipperGuideOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clipperGuideOpen]);
 
   const performSilentSave = useCallback(
     async (snapshot: GuiFormState) => {
@@ -492,95 +481,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </main>
 
-      {clipperGuideOpen && (
-        <div
-          data-testid="modal-clipper-guide"
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 backdrop-blur-[2px] animate-fade-up"
-          style={{ backgroundColor: "var(--backdrop)" }}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setClipperGuideOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Установка расширения Отклик Клиппер"
-            className="w-full max-w-[520px] rounded-2xl border flex flex-col overflow-hidden"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
-          >
-            <div
-              className="px-6 py-4 border-b flex items-center justify-between gap-3"
-              style={{ borderColor: "var(--border-hairline)" }}
-            >
-              <h3
-                className="text-[16.5px] font-semibold flex items-center gap-2"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <Puzzle size={17} strokeWidth={1.9} style={{ color: "var(--accent-primary)" }} />
-                <span>Браузерное расширение «Отклик Клиппер»</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setClipperGuideOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-subtle)]"
-                style={{ color: "var(--text-muted)" }}
-                aria-label="Закрыть инструкцию"
-              >
-                <X size={16} strokeWidth={2} />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-3.5 text-[13.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              <p style={{ color: "var(--text-primary)" }}>
-                Позволяет оценивать открытую вакансию на hh.ru, LinkedIn, Habr Career и других сайтах в один клик прямо из браузера.
-              </p>
-
-              <ol className="space-y-2.5 list-decimal pl-5">
-                <li>
-                  Откройте страницу расширений: <code className="px-1.5 py-0.5 rounded font-mono text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-primary)" }}>chrome://extensions</code> (для Edge: <code className="px-1.5 py-0.5 rounded font-mono text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-primary)" }}>edge://extensions</code>, для Яндекса: <code className="px-1.5 py-0.5 rounded font-mono text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-primary)" }}>browser://extensions</code>).
-                </li>
-                <li>
-                  Включите переключатель <span className="font-semibold" style={{ color: "var(--text-primary)" }}>«Режим разработчика»</span> и нажмите <span className="font-semibold" style={{ color: "var(--text-primary)" }}>«Загрузить распакованное расширение»</span>.
-                </li>
-                <li>
-                  Выберите папку <code className="px-1.5 py-0.5 rounded font-mono text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-primary)" }}>extension/</code> рядом с Откликом. Адрес по умолчанию: <code className="px-1.5 py-0.5 rounded font-mono text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-primary)" }}>http://127.0.0.1:18765</code> (при занятости расширение само найдёт Отклик в пуле 18765-18769).
-                </li>
-              </ol>
-
-              <div
-                className="rounded-xl border px-3.5 py-2.5 text-[12.5px]"
-                style={{
-                  backgroundColor: "var(--accent-soft)",
-                  borderColor: "var(--accent-soft-border)",
-                  color: "var(--accent-soft-text)",
-                }}
-              >
-                Расширение работает строго локально по клику и не отправляет данные на сторонние серверы.
-              </div>
-            </div>
-
-            <div
-              className="px-6 py-3.5 border-t flex justify-end"
-              style={{
-                borderColor: "var(--border-hairline)",
-                backgroundColor: "var(--bg-studio)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setClipperGuideOpen(false)}
-                className="btn-primary h-9 px-4 rounded-xl text-[13px] font-semibold"
-              >
-                Понятно
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ClipperInstallModal
+        open={clipperGuideOpen}
+        onClose={() => setClipperGuideOpen(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

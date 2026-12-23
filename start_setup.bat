@@ -1,10 +1,10 @@
 @echo off
 setlocal
-title Otklik v4.3.0
+title Otklik v4.3.1
 chcp 65001 >nul
 cd /d "%~dp0"
 
-echo === Otklik v4.3.0 ===
+echo === Otklik v4.3.1 ===
 set "SYS_PY="
 where python >nul 2>&1
 if not errorlevel 1 (
