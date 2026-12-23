@@ -236,7 +236,7 @@ def test_open_desktop_window_native_pywebview_settings_and_params(tmp_path: Path
     started_flag = {"ok": False}
 
     mode = open_desktop_window(
-        "http://127.0.0.1:8765",
+        "http://127.0.0.1:18765",
         platform_name="win32",
         webview_module=fake_wv,
         webview2_available_fn=lambda: True,
@@ -252,7 +252,7 @@ def test_open_desktop_window_native_pywebview_settings_and_params(tmp_path: Path
     assert len(fake_wv.created_windows) == 1
     win = fake_wv.created_windows[0]
     assert win.title == NATIVE_WINDOW_TITLE == "Отклик"
-    assert win.url == "http://127.0.0.1:8765"
+    assert win.url == "http://127.0.0.1:18765"
     assert win.kwargs["width"] == NATIVE_WINDOW_WIDTH == 1440
     assert win.kwargs["height"] == NATIVE_WINDOW_HEIGHT == 900
     assert win.kwargs["min_size"] == NATIVE_WINDOW_MIN_SIZE == (1100, 720)
@@ -684,8 +684,8 @@ def test_second_instance_wakes_native_window_via_ipc_before_fallback(
 
     fake_info = RuntimeInfo(
         pid=4242,
-        port=8765,
-        url="http://127.0.0.1:8765",
+        port=18765,
+        url="http://127.0.0.1:18765",
         started_at="2026-12-22T00:00:00+00:00",
     )
 
@@ -700,10 +700,23 @@ def test_second_instance_wakes_native_window_via_ipc_before_fallback(
             return fake_info
 
     monkeypatch.setattr(tray_mod, "SingleInstanceGuard", _FakeGuard)
+    monkeypatch.setattr(
+        tray_mod,
+        "probe_clipper_ping",
+        lambda _url, **_kw: (True, {"ok": True, "app": "Otklik", "version": "4.3.0"}),
+    )
+    monkeypatch.setattr(tray_mod, "is_running_instance_outdated", lambda _info, _dir: False)
 
     # 1. IPC ответил True -> повторное окно Edge НЕ открывается
     fallback_calls: list[tuple[str, bool, bool]] = []
+    native_host_calls: list[str] = []
     monkeypatch.setattr(tray_mod, "notify_existing_instance_show", lambda _p: True)
+    monkeypatch.setattr(tray_mod, "focus_native_window_by_title", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        tray_mod,
+        "open_desktop_window",
+        lambda url, **_kw: (native_host_calls.append(url) or "pywebview"),
+    )
     monkeypatch.setattr(
         tray_mod,
         "open_app_window",
@@ -713,11 +726,114 @@ def test_second_instance_wakes_native_window_via_ipc_before_fallback(
     )
     assert tray_mod.run_desktop_app(tmp_path, minimized=False) == 0
     assert fallback_calls == []
+    assert native_host_calls == []
 
-    # 2. IPC не ответил (False) -> fallback открывает очищенный Edge (--app с clean_flags=True)
+    # 2. IPC не ответил, но нативное окно фокусируется по заголовку -> Edge НЕ открывается
     monkeypatch.setattr(tray_mod, "notify_existing_instance_show", lambda _p: False)
-    assert tray_mod.run_desktop_app(tmp_path, minimized=False) == 0
-    assert fallback_calls == [("http://127.0.0.1:8765", False, True)]
+    monkeypatch.setattr(tray_mod, "focus_native_window_by_title", lambda *_a, **_kw: True)
+    assert tray_mod.run_desktop_app(tmp_path, minimized=False, use_native_window=True) == 0
+    assert fallback_calls == []
+    assert native_host_calls == []
+
+    # 3. IPC и поиск окна вернули False при use_native_window=True -> поднимается pywebview-хост, а НЕ msedge
+    monkeypatch.setattr(tray_mod, "focus_native_window_by_title", lambda *_a, **_kw: False)
+    monkeypatch.setattr(tray_mod, "select_window_backend", lambda **_kw: "pywebview")
+    assert tray_mod.run_desktop_app(tmp_path, minimized=False, use_native_window=True) == 0
+    assert native_host_calls == ["http://127.0.0.1:18765"]
+    assert fallback_calls == []
+
+    # 4. При use_native_window=False (--no-native) -> fallback открывает очищенный Edge (--app с clean_flags=True)
+    assert tray_mod.run_desktop_app(tmp_path, minimized=False, use_native_window=False) == 0
+    assert fallback_calls == [("http://127.0.0.1:18765", False, True)]
+
+
+def test_outdated_and_zombie_instance_restarts_into_fresh_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import desktop.tray_app as tray_mod
+    from desktop.single_instance import RuntimeInfo, is_running_instance_outdated
+
+    stale_info = RuntimeInfo(
+        pid=99999,
+        port=54321,
+        url="http://127.0.0.1:54321",
+        started_at="2026-12-22T00:00:00+00:00",
+    )
+
+    # Пустой ответ версии трактуется как устаревший/невалидный экземпляр
+    assert (
+        is_running_instance_outdated(
+            stale_info,
+            tmp_path,
+            expected_version="4.3.0",
+            expected_web_hash="abc123",
+            fingerprint_fn=lambda _u: {"version": "", "web_dist_hash": ""},
+        )
+        is True
+    )
+
+    events: list[str] = []
+
+    class _ReplacingGuard:
+        def __init__(self, _base_dir: Path) -> None:
+            self._acquired = False
+
+        def acquire(self) -> bool:
+            return self._acquired
+
+        def find_existing_instance(self, **_kw: Any) -> RuntimeInfo:
+            return stale_info
+
+        def wait_and_acquire(self, **_kw: Any) -> bool:
+            events.append("wait_and_acquire")
+            self._acquired = True
+            return True
+
+        def release(self) -> None:
+            events.append("release")
+            self._acquired = False
+
+    monkeypatch.setattr(tray_mod, "SingleInstanceGuard", _ReplacingGuard)
+    monkeypatch.setattr(
+        tray_mod,
+        "probe_clipper_ping",
+        lambda _url, **_kw: (True, {"ok": True, "app": "Otklik", "version": "4.2.0"}),
+    )
+    monkeypatch.setattr(tray_mod, "is_running_instance_outdated", lambda _info, _dir: True)
+    monkeypatch.setattr(
+        tray_mod,
+        "stop_existing_instance",
+        lambda _info, _dir, **_kw: (events.append("stop_existing") or True),
+    )
+    monkeypatch.setattr(
+        tray_mod,
+        "notify_existing_instance_show",
+        lambda _dir: (_ for _ in ()).throw(AssertionError("нельзя будить погашенный экземпляр")),
+    )
+    monkeypatch.setattr(
+        tray_mod,
+        "open_app_window",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("нельзя открывать Edge на старый порт")),
+    )
+
+    def _on_ready(app: DesktopTrayApp, info: RuntimeInfo) -> None:
+        events.append(f"fresh_server_ready:{info.port}")
+        app.request_shutdown("test_restart_ok")
+
+    rc = tray_mod.run_desktop_app(
+        tmp_path,
+        minimized=True,
+        headless_no_tray=True,
+        use_native_window=False,
+        enable_telegram_poller=False,
+        on_ready=_on_ready,
+    )
+    assert rc == 0
+    assert events[0] == "stop_existing"
+    assert events[1] == "wait_and_acquire"
+    assert any(ev.startswith("fresh_server_ready:") for ev in events)
+    assert "release" in events
 
 
 def test_tray_show_notification_and_registration_lifecycle(tmp_path: Path) -> None:

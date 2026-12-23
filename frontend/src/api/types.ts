@@ -670,3 +670,100 @@ export interface UpdateApplyResponse {
   reason?: string;
   error?: string;
 }
+
+/* ==================== КОНТРАКТЫ API v4.3 (КЛИППЕР И СИМУЛЯТОР СОБЕСЕДОВАНИЙ) ==================== */
+
+export interface ClipperPingResponse {
+  ok: boolean;
+  app: string;
+  version: string;
+  active_profile: string;
+  active_profile_id: string;
+}
+
+export type SimulatorMode = "warmup" | "hr" | "tech" | "tricky";
+export type HrReplyTone = "short" | "confident" | "clarify";
+
+export interface SimulatorTranscribePayload {
+  audio_b64: string;
+  mime_type: string;
+  language?: "ru" | "en";
+}
+
+export interface SimulatorTranscribeResponse {
+  ok: boolean;
+  text: string;
+  provider: "groq" | "gemini";
+  error?: string;
+}
+
+export interface SimulatorQuestionPayload {
+  vacancy_id?: number | null;
+  vacancy?: {
+    title?: string;
+    company?: string;
+  };
+  profile_id?: string;
+  mode: SimulatorMode;
+  history: string[];
+  gender_mode?: GenderMode;
+  target_language?: TargetLanguage;
+}
+
+export interface SimulatorQuestionResponse {
+  ok: boolean;
+  question_id: string;
+  mode: SimulatorMode;
+  question: string;
+  what_they_check: string;
+  hint: string;
+}
+
+export interface SimulatorEvaluatePayload {
+  vacancy_id?: number | null;
+  vacancy?: {
+    title?: string;
+    company?: string;
+  };
+  profile_id?: string;
+  mode?: SimulatorMode;
+  question: string;
+  user_answer: string;
+  gender_mode?: GenderMode;
+  target_language?: TargetLanguage;
+}
+
+export interface SimulatorEvaluateResponse {
+  ok: boolean;
+  score_10: number;
+  strengths: string[];
+  gaps: string[];
+  improved_answer: string;
+  next_tip: string;
+}
+
+export interface HrReplyItem {
+  tone: HrReplyTone;
+  label: string;
+  text: string;
+}
+
+export interface HrReplySuggestPayload {
+  vacancy_id?: number | null;
+  vacancy?: {
+    title?: string;
+    company?: string;
+  };
+  profile_id?: string;
+  hr_message: string;
+  user_goal?: string;
+  gender_mode?: GenderMode;
+  target_language?: TargetLanguage;
+}
+
+export interface HrReplySuggestResponse {
+  ok: boolean;
+  detected_topic: string;
+  red_flags: string[];
+  replies: HrReplyItem[];
+}

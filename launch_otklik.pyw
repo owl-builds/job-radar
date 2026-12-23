@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,7 +22,7 @@ _LOG_MAX_BYTES = 1024 * 1024
 _DELEGATED_ENV = "OTKLIK_DELEGATED"
 
 BASE_DIR = Path(__file__).resolve().parent
-LOG_PATH = BASE_DIR / "logs" / "desktop_tray.log"
+LOG_PATH = BASE_DIR / "logs" / "desktop.log"
 
 
 def _rotate_log_if_needed(log_path: Path, max_bytes: int = _LOG_MAX_BYTES) -> None:
@@ -53,33 +54,87 @@ def configure_windowless_streams(log_path: Path = LOG_PATH, *, rotate: bool = Tr
     return log_fh
 
 
+def _write_fatal_traceback(log_path: Path, header: str, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    """Гарантированно записывает полный traceback необработанного исключения в лог-файл."""
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        tb_text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"{ts} [CRITICAL] launch_otklik: {header}\n{tb_text}\n")
+            fh.flush()
+    except Exception:
+        pass
+
+
 def _configure_logging(log_path: Path = LOG_PATH, *, stream_fh: Any | None = None) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if stream_fh is None:
         _rotate_log_if_needed(log_path)
     root = logging.getLogger()
-    if not root.handlers:
+    target_norm = os.path.normcase(str(log_path.resolve()))
+    already_attached = False
+    for existing in list(root.handlers):
+        existing_stream = getattr(existing, "stream", None)
+        existing_base = getattr(existing, "baseFilename", None)
+        existing_tag = getattr(existing, "_otklik_log_path", None)
+        if existing_tag == target_norm:
+            already_attached = True
+            break
+        if stream_fh is not None and existing_stream is stream_fh:
+            already_attached = True
+            break
+        if existing_base and os.path.normcase(str(Path(existing_base).resolve())) == target_norm:
+            already_attached = True
+            break
+
+    if not already_attached:
         handler: logging.Handler
         if stream_fh is not None:
             handler = logging.StreamHandler(stream_fh)
         else:
             handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler._otklik_log_path = target_norm  # type: ignore[attr-defined]
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
         root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
         root.setLevel(logging.INFO)
 
     def _excepthook(exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        logging.getLogger("launch_otklik").critical(
-            "Необработанное исключение",
-            exc_info=(exc_type, exc_val, exc_tb),
-        )
+        try:
+            logging.getLogger("launch_otklik").critical(
+                "Необработанное исключение",
+                exc_info=(exc_type, exc_val, exc_tb),
+            )
+            for h in logging.getLogger().handlers:
+                try:
+                    h.flush()
+                except Exception:
+                    pass
+        except Exception:
+            _write_fatal_traceback(log_path, "Необработанное исключение", exc_type, exc_val, exc_tb)
 
     def _thread_excepthook(args: Any) -> None:
-        logging.getLogger("launch_otklik").critical(
-            "Необработанное исключение в потоке %s",
-            getattr(args.thread, "name", "?"),
-            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
-        )
+        tname = getattr(args.thread, "name", "?")
+        try:
+            logging.getLogger("launch_otklik").critical(
+                "Необработанное исключение в потоке %s",
+                tname,
+                exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+            )
+            for h in logging.getLogger().handlers:
+                try:
+                    h.flush()
+                except Exception:
+                    pass
+        except Exception:
+            _write_fatal_traceback(
+                log_path,
+                f"Необработанное исключение в потоке {tname}",
+                args.exc_type,
+                args.exc_value,
+                args.exc_traceback,
+            )
 
     sys.excepthook = _excepthook
     threading.excepthook = _thread_excepthook
@@ -232,20 +287,21 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
     if base_str not in sys.path:
         sys.path.insert(0, base_str)
 
-    parser = build_arg_parser()
-    args = parser.parse_args(raw_argv)
-
-    # Для --status и --stop не перенаправляем живой CLI stdout в файл
-    if not args.status and not args.stop:
-        delegate_exe = should_delegate_to_venv(eff_base, raw_argv)
-        if delegate_exe is not None:
-            return _delegate_to_venv(delegate_exe, eff_base, raw_argv)
-
-    log_path = eff_base / "logs" / "desktop_tray.log"
+    log_path = eff_base / "logs" / "desktop.log"
+    # Перенаправляем None-потоки pythonw.exe и вешаем excepthook ДО parse_args и любых импортов
     log_fh = configure_windowless_streams(log_path)
     _configure_logging(log_path, stream_fh=log_fh)
 
     try:
+        parser = build_arg_parser()
+        args = parser.parse_args(raw_argv)
+
+        # Для --status и --stop не перенаправляем живой CLI stdout в файл и не делегируем в pythonw
+        if not args.status and not args.stop:
+            delegate_exe = should_delegate_to_venv(eff_base, raw_argv)
+            if delegate_exe is not None:
+                return _delegate_to_venv(delegate_exe, eff_base, raw_argv)
+
         try:
             os.chdir(eff_base)
         except OSError:
@@ -256,7 +312,10 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
         if args.stop:
             return cmd_stop(eff_base)
 
+        from desktop.icon_gen import APP_USER_MODEL_ID, set_windows_app_user_model_id
         from desktop.tray_app import run_desktop_app
+
+        set_windows_app_user_model_id(APP_USER_MODEL_ID)
 
         return run_desktop_app(
             eff_base,
@@ -265,8 +324,20 @@ def main(argv: list[str] | None = None, *, base_dir: Path | None = None) -> int:
             headless_no_tray=bool(args.headless),
             use_native_window=not bool(args.no_native),
         )
+    except BaseException:
+        if not isinstance(sys.exc_info()[1], SystemExit):
+            logging.getLogger("launch_otklik").exception("Критическая ошибка в launch_otklik.main")
+        raise
     finally:
+        for h in list(logging.getLogger().handlers):
+            try:
+                h.flush()
+            except Exception:
+                pass
         if log_fh is not None:
+            for h in list(logging.getLogger().handlers):
+                if getattr(h, "stream", None) is log_fh:
+                    logging.getLogger().removeHandler(h)
             try:
                 log_fh.flush()
                 if sys.stdout is log_fh:

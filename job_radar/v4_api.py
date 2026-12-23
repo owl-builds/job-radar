@@ -25,15 +25,11 @@ from job_radar.db import VacancyDB
 from job_radar.keys_bundle import KeysBundleError, export_bundle, import_bundle, preview_bundle
 from job_radar.llm.router import LLMRouter
 from job_radar.normalization import is_real_company, make_fingerprint, normalize_company, normalize_title
-from job_radar.updater import (
-    GitCheckoutBlockedError,
-    UpdaterError,
-    check_for_updates,
-    dismiss_update_version,
-    prepare_and_apply_update,
-)
 from job_radar.v42_filters_api import handle_v42_filters_get, handle_v42_filters_post
 from job_radar.v42_resume_api import handle_v42_resume_post
+from job_radar.v43_clipper_api import handle_v43_clipper_get, handle_v43_clipper_post
+from job_radar.v43_simulator_api import SIMULATOR_ROUTES, handle_v43_simulator_post
+from job_radar.v43_updater_api import handle_v43_updates_get, handle_v43_updates_post
 
 logger = logging.getLogger(__name__)
 
@@ -1051,13 +1047,22 @@ def handle_v4_get(
     force_q = (qs.get("force") or ["0"])[0].strip().lower() in ("1", "true", "yes")
 
     if path == "/api/v4/updates/status":
-        if not _is_loopback_client(client_ip):
-            return (
-                {"ok": False, "error": "Проверка обновлений доступна только локально (127.0.0.1)."},
-                HTTPStatus.FORBIDDEN,
-            )
-        status_payload = check_for_updates(base_dir, force=force_q)
-        return (_clean_deep(status_payload), HTTPStatus.OK)
+        upd_get = handle_v43_updates_get(
+            raw_url_path,
+            base_dir=base_dir,
+            client_ip=client_ip,
+        )
+        if upd_get is not None:
+            return upd_get
+
+    if path == "/api/v4/clipper/ping":
+        clip_get = handle_v43_clipper_get(
+            raw_url_path,
+            base_dir=base_dir,
+            resolve_profile_router_fn=resolve_profile_router_fn,
+        )
+        if clip_get is not None:
+            return clip_get
 
     if path == "/api/v4/ollama-status":
         ollama_info = get_ollama_status_safe(force=force_q)
@@ -1197,54 +1202,41 @@ def handle_v4_post(
     safe_body = body if isinstance(body, dict) else {}
 
     if path.startswith("/api/v4/updates/"):
-        if not _is_loopback_client(client_ip):
-            return (
-                {"ok": False, "error": "Управление обновлениями доступно только локально (127.0.0.1)."},
-                HTTPStatus.FORBIDDEN,
-            )
-
-        if path == "/api/v4/updates/dismiss":
-            version = str(safe_body.get("version") or "").strip()
-            try:
-                norm_ver = dismiss_update_version(base_dir, version)
-                return ({"ok": True, "dismissed_version": norm_ver}, HTTPStatus.OK)
-            except UpdaterError as exc:
-                return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
-
-        if path == "/api/v4/updates/apply":
-            try:
-                result = prepare_and_apply_update(base_dir)
-                if append_log is not None:
-                    append_log(
-                        f"[UPDATE] Подготовлено обновление до v{result.get('version', '')}, "
-                        "создана резервная копия данных. Выполняем перезапуск..."
-                    )
-                if schedule_shutdown is not None:
-                    schedule_shutdown()
-                return (
-                    {
-                        "ok": True,
-                        "status": "applying",
-                        "version": str(result.get("version") or ""),
-                        "backup_dir": str(result.get("backup_dir") or ""),
-                    },
-                    HTTPStatus.OK,
-                )
-            except GitCheckoutBlockedError as exc:
-                return (
-                    {"ok": False, "reason": "git_repo", "error": _clean_text(exc)},
-                    HTTPStatus.BAD_REQUEST,
-                )
-            except UpdaterError as exc:
-                return ({"ok": False, "error": _clean_text(exc)}, HTTPStatus.BAD_REQUEST)
-            except Exception as exc:
-                logger.exception("Непредвиденная ошибка POST /api/v4/updates/apply")
-                return (
-                    {"ok": False, "error": _clean_text(exc) or "Не удалось применить обновление"},
-                    HTTPStatus.BAD_REQUEST,
-                )
-
+        upd_post = handle_v43_updates_post(
+            raw_url_path,
+            safe_body,
+            base_dir=base_dir,
+            client_ip=client_ip,
+            append_log=append_log,
+            shutdown_cb=schedule_shutdown,
+        )
+        if upd_post is not None:
+            return upd_post
         return ({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+    if path == "/api/v4/clipper/analyze":
+        clip_post = handle_v43_clipper_post(
+            raw_url_path,
+            safe_body,
+            base_dir=base_dir,
+            resolve_db_fn=resolve_db_fn,
+            resolve_profile_router_fn=resolve_profile_router_fn,
+            append_log=append_log,
+        )
+        if clip_post is not None:
+            return clip_post
+
+    if path in SIMULATOR_ROUTES:
+        sim_post = handle_v43_simulator_post(
+            raw_url_path,
+            safe_body,
+            base_dir=base_dir,
+            resolve_db_fn=resolve_db_fn,
+            resolve_profile_router_fn=resolve_profile_router_fn,
+            append_log=append_log,
+        )
+        if sim_post is not None:
+            return sim_post
 
     if path.startswith("/api/v4/keys-bundle/"):
         if not _is_loopback_client(client_ip):

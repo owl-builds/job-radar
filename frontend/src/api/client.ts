@@ -1,9 +1,12 @@
 import type {
   AiTaskSnapshot,
   AppStateResponse,
+  ClipperPingResponse,
   CompanyBlacklistV4Response,
   DeepAudit,
   GuiFormState,
+  HrReplySuggestPayload,
+  HrReplySuggestResponse,
   InterviewPrepResponse,
   KeysBundleExportResponse,
   KeysBundleImportResponse,
@@ -26,6 +29,12 @@ import type {
   ResumeStudioBuildFromScratchResponse,
   ResumeStudioExportDocxResponse,
   SchedulerInfo,
+  SimulatorEvaluatePayload,
+  SimulatorEvaluateResponse,
+  SimulatorQuestionPayload,
+  SimulatorQuestionResponse,
+  SimulatorTranscribePayload,
+  SimulatorTranscribeResponse,
   SourceRejectionsResponse,
   TgPollerStatus,
   UpdateApplyResponse,
@@ -667,5 +676,39 @@ export const api = {
 
   applyUpdate(): Promise<UpdateApplyResponse> {
     return postJson<UpdateApplyResponse>("/api/v4/updates/apply", {});
+  },
+
+  /* ==================== МЕТОДЫ API v4.3 (КЛИППЕР И СИМУЛЯТОР СОБЕСЕДОВАНИЙ) ==================== */
+
+  getClipperPing(): Promise<ClipperPingResponse> {
+    return requestJson<ClipperPingResponse>("/api/v4/clipper/ping");
+  },
+
+  requestInterviewSimQuestion(payload: SimulatorQuestionPayload): Promise<SimulatorQuestionResponse> {
+    return postJson<SimulatorQuestionResponse>(
+      "/api/v4/interview-sim/question",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  evaluateInterviewSimAnswer(payload: SimulatorEvaluatePayload): Promise<SimulatorEvaluateResponse> {
+    return postJson<SimulatorEvaluateResponse>(
+      "/api/v4/interview-sim/evaluate",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  transcribeInterviewAudio(payload: SimulatorTranscribePayload): Promise<SimulatorTranscribeResponse> {
+    return postJson<SimulatorTranscribeResponse>(
+      "/api/v4/interview-sim/transcribe",
+      payload as unknown as Record<string, unknown>,
+    );
+  },
+
+  suggestHrReplies(payload: HrReplySuggestPayload): Promise<HrReplySuggestResponse> {
+    return postJson<HrReplySuggestResponse>(
+      "/api/v4/hr-reply/suggest",
+      payload as unknown as Record<string, unknown>,
+    );
   },
 };

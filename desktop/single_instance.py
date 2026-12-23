@@ -5,14 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 RUNTIME_FILE_REL = Path(".state") / "otklik_runtime.json"
 LOCK_FILE_REL = Path(".state") / "otklik.lock"
@@ -113,6 +117,284 @@ def _open_no_proxy(url: str, timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, method="GET")
     with opener.open(req, timeout=timeout) as resp:
         return int(resp.status), resp.read()
+
+
+def _post_json_no_proxy(url: str, payload: dict[str, Any], timeout: float = 2.5) -> bool:
+    """Отправляет POST JSON напрямую на localhost в обход системных прокси."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return int(resp.status) == 200
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
+def _normalize_ping_url(url_or_port: str | int) -> str:
+    """Строит URL эндпоинта ``/api/v4/clipper/ping`` из порта или базового URL."""
+    if isinstance(url_or_port, int) and not isinstance(url_or_port, bool):
+        if not _is_valid_port(url_or_port):
+            return ""
+        return f"http://127.0.0.1:{int(url_or_port)}/api/v4/clipper/ping"
+
+    raw = str(url_or_port or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if parsed.path and parsed.path not in ("/", ""):
+        return raw
+    return f"{raw.rstrip('/')}/api/v4/clipper/ping"
+
+
+def probe_clipper_ping(
+    url_or_port: str | int,
+    *,
+    timeout: float = 1.5,
+) -> tuple[bool, dict[str, Any]]:
+    """Проверяет ``GET /api/v4/clipper/ping == 200`` в обход системного прокси."""
+    ping_url = _normalize_ping_url(url_or_port)
+    if not ping_url:
+        return False, {}
+    try:
+        status, body = _open_no_proxy(ping_url, timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False, {}
+
+    if status != 200:
+        return False, {}
+
+    try:
+        payload = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return False, {}
+
+    if not isinstance(payload, dict):
+        return False, {}
+    if payload.get("ok") is True or payload.get("app") == "Otklik":
+        return True, payload
+    return False, {}
+
+
+def wait_for_server_ready(
+    url: str,
+    *,
+    timeout: float = 12.0,
+    poll_interval: float = 0.15,
+    probe_timeout: float = 2.5,
+) -> bool:
+    """Ожидает реального ``HTTP 200`` от ``/api/v4/clipper/ping`` до открытия окна."""
+    ping_url = _normalize_ping_url(url)
+    if not ping_url:
+        return False
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    step = max(0.05, float(poll_interval))
+    while True:
+        remaining = deadline - time.monotonic()
+        per_try = min(max(0.2, float(probe_timeout)), max(0.2, remaining))
+        ok, _ = probe_clipper_ping(ping_url, timeout=per_try)
+        if ok:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(step, max(0.01, deadline - time.monotonic())))
+
+
+def is_port_listening(port: int, *, timeout: float = 0.2) -> bool:
+    """Проверяет, принимает ли TCP-подключения порт на ``127.0.0.1``."""
+    if not _is_valid_port(port):
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=max(0.05, float(timeout))):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_port_closed(
+    port: int,
+    *,
+    timeout: float = 8.0,
+    poll_interval: float = 0.2,
+) -> bool:
+    """Ожидает, пока старый порт реально перестанет отвечать."""
+    if not _is_valid_port(port):
+        return True
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    step = max(0.05, float(poll_interval))
+    while True:
+        ping_ok, _ = probe_clipper_ping(int(port), timeout=0.35)
+        if not ping_ok and not is_port_listening(int(port), timeout=0.2):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(step, max(0.01, deadline - time.monotonic())))
+
+
+def compute_web_dist_index_hash(base_dir: Path | None = None) -> str:
+    """Вычисляет актуальный с диска SHA-256[:16] файла job_radar/web_dist/index.html."""
+    candidates: list[Path] = []
+    if base_dir is not None:
+        candidates.append(Path(base_dir).resolve() / "job_radar" / "web_dist" / "index.html")
+    candidates.append(Path(__file__).resolve().parent.parent / "job_radar" / "web_dist" / "index.html")
+    for path in candidates:
+        try:
+            if path.is_file():
+                return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        except OSError:
+            continue
+    return ""
+
+
+def fetch_running_instance_fingerprint(url: str, *, timeout: float = 1.5) -> dict[str, str]:
+    """Считывает версию и хеш web_dist запущенного экземпляра через локальный API."""
+    clean_url = str(url or "").rstrip("/")
+    version = ""
+    web_hash = ""
+    if not clean_url:
+        return {"version": "", "web_dist_hash": ""}
+
+    for endpoint, ver_key in (
+        ("/api/v4/clipper/ping", "version"),
+        ("/api/state", "app_version"),
+    ):
+        try:
+            status, body = _open_no_proxy(f"{clean_url}{endpoint}", timeout=timeout)
+            if status != 200:
+                continue
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+            if not isinstance(payload, dict):
+                continue
+            cand_ver = str(payload.get(ver_key) or "").strip()
+            cand_hash = str(payload.get("web_dist_hash") or "").strip()
+            if cand_ver and not version:
+                version = cand_ver
+            if cand_hash and not web_hash:
+                web_hash = cand_hash
+            if version and web_hash:
+                break
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            continue
+
+    return {"version": version, "web_dist_hash": web_hash}
+
+
+def is_running_instance_outdated(
+    info: RuntimeInfo,
+    base_dir: Path,
+    *,
+    expected_version: str | None = None,
+    expected_web_hash: str | None = None,
+    fingerprint_fn: Callable[[str], dict[str, str]] | None = None,
+) -> bool:
+    """Возвращает True, если запущенный в памяти сервер устарел относительно файлов на диске."""
+    if expected_version is not None:
+        disk_version = str(expected_version).strip()
+    else:
+        try:
+            from job_radar import __version__
+
+            disk_version = str(__version__).strip()
+        except Exception:
+            disk_version = ""
+
+    disk_hash = (
+        str(expected_web_hash).strip()
+        if expected_web_hash is not None
+        else compute_web_dist_index_hash(base_dir)
+    )
+    reader = fingerprint_fn if fingerprint_fn is not None else fetch_running_instance_fingerprint
+    try:
+        fp = reader(info.url)
+    except Exception:
+        return True
+
+    run_ver = str((fp or {}).get("version") or "").strip()
+    run_hash = str((fp or {}).get("web_dist_hash") or "").strip()
+    if not run_ver:
+        return True
+    if disk_version and run_ver != disk_version:
+        return True
+    if disk_hash and run_hash != disk_hash:
+        return True
+    return False
+
+
+def _terminate_pid(pid: int) -> bool:
+    """Аккуратно принудительно завершает зависший процесс по PID."""
+    if not _is_valid_pid(pid) or int(pid) == os.getpid():
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            kernel32.TerminateProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            handle = kernel32.OpenProcess(0x0001, False, int(pid))
+            if not handle:
+                return False
+            try:
+                return bool(kernel32.TerminateProcess(handle, 0))
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def stop_existing_instance(
+    info: RuntimeInfo,
+    base_dir: Path,
+    *,
+    soft_timeout: float = 2.0,
+    wait_timeout: float = 8.0,
+    poll_interval: float = 0.2,
+) -> bool:
+    """Корректно завершает старый процесс трея через /api/shutdown и ждет освобождения порта."""
+    total_wait = max(1.0, float(wait_timeout))
+    soft_wait = min(max(0.5, float(soft_timeout)), total_wait * 0.7)
+    step = max(0.05, float(poll_interval))
+    soft_deadline = time.monotonic() + soft_wait
+    hard_deadline = time.monotonic() + total_wait
+
+    _post_json_no_proxy(f"{info.url.rstrip('/')}/api/shutdown", {}, timeout=2.0)
+    while time.monotonic() < soft_deadline:
+        if not is_pid_alive(info.pid):
+            break
+        time.sleep(step)
+
+    if is_pid_alive(info.pid) and int(info.pid) != os.getpid():
+        _terminate_pid(info.pid)
+        while time.monotonic() < hard_deadline:
+            if not is_pid_alive(info.pid):
+                break
+            time.sleep(step)
+
+    # Ждем реального закрытия старого порта до истечения hard_deadline
+    remaining = max(0.2, hard_deadline - time.monotonic())
+    port_closed = wait_for_port_closed(info.port, timeout=remaining, poll_interval=step)
+
+    remove_runtime_info(base_dir, expected_pid=info.pid)
+    return (not is_pid_alive(info.pid)) and port_closed
 
 
 def _is_valid_port(value: Any) -> bool:
@@ -417,6 +699,27 @@ class SingleInstanceGuard:
         self._lock_fd = fd
         self._acquired = True
         return True
+
+    def wait_and_acquire(
+        self,
+        *,
+        timeout: float = 8.0,
+        poll_interval: float = 0.2,
+        old_port: int | None = None,
+    ) -> bool:
+        """Ждет освобождения старого порта и Win32 Mutex в цикле и захватывает мьютекс."""
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        step = max(0.05, float(poll_interval))
+        while True:
+            port_busy = False
+            if old_port is not None and _is_valid_port(old_port):
+                ping_ok, _ = probe_clipper_ping(int(old_port), timeout=0.3)
+                port_busy = ping_ok or is_port_listening(int(old_port), timeout=0.15)
+            if not port_busy and self.acquire():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(step, max(0.01, deadline - time.monotonic())))
 
     def find_existing_instance(
         self,

@@ -111,6 +111,12 @@ from job_radar.v4_api import (
     handle_v4_post,
 )
 from job_radar.v42_filters_api import compute_source_health
+from job_radar.v43_clipper_api import (
+    CLIPPER_PORT_POOL,
+    DEFAULT_CLIPPER_PORT,
+    get_clipper_cors_headers,
+    handle_v43_clipper_options,
+)
 
 _SUBPROCESS_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
@@ -2750,6 +2756,17 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
     """Создаёт локальный stdlib HTTP-сервер (127.0.0.1) для Отклик v4.0 (web_dist + REST API)."""
     build_badge, project_root = compute_build_badge()
     web_dist_dir = _web_assets_dir().resolve()
+    try:
+        import hashlib as _hashlib
+
+        _idx_file = web_dist_dir / "index.html"
+        startup_web_dist_hash = (
+            _hashlib.sha256(_idx_file.read_bytes()).hexdigest()[:16]
+            if _idx_file.is_file()
+            else ""
+        )
+    except OSError:
+        startup_web_dist_hash = ""
     rendered_html = render_gui_html(build_badge, project_root)
     logs: list[str] = ["Отклик готов к работе. Загрузите резюме или запустите сбор вакансий."]
     log_lock = threading.Lock()
@@ -2768,14 +2785,41 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.send_header("Pragma", "no-cache")
 
-        def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+        def _send_json(
+            self,
+            payload: dict[str, Any],
+            status: int = HTTPStatus.OK,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            if extra_headers:
+                for hdr_name, hdr_val in extra_headers.items():
+                    self.send_header(hdr_name, hdr_val)
             self._send_no_cache_headers()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_OPTIONS(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path.startswith("/api/v4/clipper/"):
+                opt = handle_v43_clipper_options(
+                    self.path,
+                    origin=self.headers.get("Origin"),
+                )
+                if opt is not None:
+                    headers, status = opt
+                    self.send_response(status)
+                    for hdr_name, hdr_val in headers.items():
+                        self.send_header(hdr_name, hdr_val)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
@@ -2873,6 +2917,8 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                         "sources": [list(pair) for pair in ALL_SOURCES],
                         "default_tz_offset": detect_local_tz_offset(),
                         "build_badge": build_badge,
+                        "app_version": __version__,
+                        "web_dist_hash": startup_web_dist_hash,
                         "project_root": str(project_root),
                     }
                 )
@@ -3004,7 +3050,12 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     client_ip=client_ip,
                 )
                 if v4_res is not None:
-                    self._send_json(v4_res[0], v4_res[1])
+                    cors_hdrs = (
+                        get_clipper_cors_headers(self.headers.get("Origin"))
+                        if path.startswith("/api/v4/clipper/")
+                        else None
+                    )
+                    self._send_json(v4_res[0], v4_res[1], extra_headers=cors_hdrs)
                     return
 
             if path.startswith("/api/"):
@@ -3018,7 +3069,16 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
             try:
                 body = self._read_json()
             except Exception as exc:
-                self._send_json({"error": f"Некорректный JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                cors_hdrs = (
+                    get_clipper_cors_headers(self.headers.get("Origin"))
+                    if path.startswith("/api/v4/clipper/")
+                    else None
+                )
+                self._send_json(
+                    {"error": f"Некорректный JSON: {exc}"},
+                    HTTPStatus.BAD_REQUEST,
+                    extra_headers=cors_hdrs,
+                )
                 return
 
             if path == "/api/settings":
@@ -4621,7 +4681,12 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
                     schedule_shutdown=_schedule_soft_shutdown,
                 )
                 if v4_res is not None:
-                    self._send_json(v4_res[0], v4_res[1])
+                    cors_hdrs = (
+                        get_clipper_cors_headers(self.headers.get("Origin"))
+                        if path.startswith("/api/v4/clipper/")
+                        else None
+                    )
+                    self._send_json(v4_res[0], v4_res[1], extra_headers=cors_hdrs)
                     return
 
             if path == "/api/shutdown":
@@ -4636,6 +4701,37 @@ def create_setup_server(base_dir: Path, port: int = 0) -> ThreadingHTTPServer:
     srv = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
     server_ref["srv"] = srv
     return srv
+
+
+def create_setup_server_preferred_port(
+    base_dir: Path,
+    preferred_port: int | None = None,
+    port_pool: tuple[int, ...] | list[int] = CLIPPER_PORT_POOL,
+) -> ThreadingHTTPServer:
+    """Пробует занять порт из пула 18765-18769 (для Отклик Клиппера), иначе откатывается на системный порт 0."""
+    log = logging.getLogger(__name__)
+    candidates: list[int] = []
+    if preferred_port is not None:
+        candidates.append(int(preferred_port))
+    for p in port_pool:
+        port_int = int(p)
+        if port_int not in candidates:
+            candidates.append(port_int)
+    if not candidates:
+        candidates.append(int(DEFAULT_CLIPPER_PORT))
+
+    for cand in candidates:
+        try:
+            return create_setup_server(base_dir, port=cand)
+        except OSError as exc:
+            log.info(
+                "Порт %s занят (%s), пробуем следующий порт из пула.",
+                cand,
+                exc,
+            )
+
+    log.info("Все порты пула %s заняты, выбираем свободный системный порт.", candidates)
+    return create_setup_server(base_dir, port=0)
 
 
 def _pull_db_from_github(base_dir: Path) -> tuple[bool, str]:
@@ -4686,7 +4782,7 @@ def _pull_db_from_github(base_dir: Path) -> tuple[bool, str]:
 
 def run_gui_app(base_dir: Path) -> int:
     """Поднимает локальный stdlib HTTP-сервер и открывает GUI в браузере пользователя."""
-    srv = create_setup_server(base_dir, port=0)
+    srv = create_setup_server_preferred_port(base_dir)
     port = srv.server_address[1]
     url = f"http://127.0.0.1:{port}"
 

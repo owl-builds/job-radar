@@ -777,8 +777,10 @@ export const App: React.FC = () => {
       {updateModalOpen && updateStatus && (
         <UpdateModal
           status={updateStatus}
+          loading={checkingUpdates}
           onApply={handleApplyUpdate}
           onDismissVersion={handleDismissUpdate}
+          onRefresh={handleCheckUpdates}
           onClose={() => setUpdateModalOpen(false)}
         />
       )}
@@ -900,6 +902,8 @@ export const App: React.FC = () => {
         {section === "applications" && (
           <ApplicationsView
             profileId={form.profile_id}
+            genderMode={form.gender_mode || "auto"}
+            targetLanguage={form.target_language || form.language || "ru"}
             initialFilter={appsInitialFilter}
             onCountsChanged={() => {
               void loadInbox();
@@ -1013,8 +1017,10 @@ export const App: React.FC = () => {
       {updateModalOpen && updateStatus && (
         <UpdateModal
           status={updateStatus}
+          loading={checkingUpdates}
           onApply={handleApplyUpdate}
           onDismissVersion={handleDismissUpdate}
+          onRefresh={handleCheckUpdates}
           onClose={() => setUpdateModalOpen(false)}
         />
       )}

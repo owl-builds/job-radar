@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Bell,
   Check,
@@ -9,6 +10,8 @@ import {
   Copy,
   GraduationCap,
   Loader2,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,7 +19,16 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { InterviewPrepData, UserVacancyStatus, VacancyItem } from "../../api/types";
+import type {
+  GenderMode,
+  InterviewPrepData,
+  TargetLanguage,
+  UserVacancyStatus,
+  VacancyItem,
+} from "../../api/types";
+import { InterviewSimulatorPanel } from "./InterviewSimulatorPanel";
+import { StudioResizeHandle } from "../layout/StudioResizeHandle";
+import { useResizableStudio } from "../../hooks/useResizableStudio";
 import {
   buildVacancyMarkdownForAi,
   cleanDisplaySalary,
@@ -34,6 +46,8 @@ export type AppsFilterPill = "all" | "applied" | "interview" | "offer" | "reject
 
 interface ApplicationsViewProps {
   profileId?: string;
+  genderMode?: GenderMode;
+  targetLanguage?: TargetLanguage;
   initialFilter?: AppsFilterPill;
   onCountsChanged: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -77,6 +91,8 @@ function getStatusPillColors(status: UserVacancyStatus): { bg: string; color: st
 
 export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   profileId,
+  genderMode = "auto",
+  targetLanguage = "ru",
   initialFilter = "all",
   onCountsChanged,
   onNotify,
@@ -95,10 +111,21 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   const [followupError, setFollowupError] = useState("");
 
   // Кэш шпаргалок «К собеседованию» по ID вакансии
+  const [interviewMode, setInterviewMode] = useState<"prep" | "simulator">("prep");
   const [interviewPrepMap, setInterviewPrepMap] = useState<Record<number, InterviewPrepData>>({});
   const [interviewSubTab, setInterviewSubTab] = useState<"qa" | "gaps">("qa");
   const [interviewLoadingId, setInterviewLoadingId] = useState<number | null>(null);
   const [interviewError, setInterviewError] = useState("");
+  const {
+    containerRef: studioContainerRef,
+    studioWidth,
+    isDragging: isResizingStudio,
+    isExpanded: isStudioExpanded,
+    setExpanded: setStudioExpanded,
+    toggleExpanded: toggleStudioExpanded,
+    handleMouseDown: handleResizeMouseDown,
+    handleDoubleClick: handleResizeDoubleClick,
+  } = useResizableStudio("otklik_apps_studio_width", 468, 380, 0.62);
 
   useEffect(() => {
     setFilterPill(initialFilter);
@@ -314,6 +341,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
       style={{ backgroundColor: "var(--bg-canvas)" }}
     >
       {/* Шапка раздела */}
+      {!isStudioExpanded && (
       <header
         className="px-10 pt-7 pb-5 border-b shrink-0 space-y-4"
         style={{ borderColor: "var(--border-hairline)" }}
@@ -385,10 +413,12 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
           </div>
         </div>
       </header>
+      )}
 
       {/* Основная 2-колоночная область: список откликов + правая карточка предпросмотра */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div ref={studioContainerRef} className="flex-1 min-h-0 flex overflow-hidden">
         {/* Список вакансий с явно видимым 8px скроллбаром */}
+        {!isStudioExpanded && (
         <div
           data-testid="applications-list-scroll"
           className="flex-1 min-w-0 h-full overflow-y-auto visible-scroll divide-y"
@@ -545,12 +575,27 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
             })
           )}
         </div>
+        )}
+
+        {!isStudioExpanded && (
+          <StudioResizeHandle
+            isDragging={isResizingStudio}
+            onMouseDown={handleResizeMouseDown}
+            onDoubleClick={handleResizeDoubleClick}
+            testId="apps-studio-resize-handle"
+          />
+        )}
 
         {/* Правая плавающая карточка предпросмотра выбранного отклика */}
         <aside
           data-testid="application-preview"
-          className="w-[468px] xl:w-[492px] shrink-0 my-5 mr-5 ml-3 rounded-2xl border p-6 flex flex-col overflow-hidden min-h-0"
+          className={`${
+            isStudioExpanded
+              ? "flex-1 min-w-0 my-4 mx-5"
+              : "shrink-0 my-5 mr-5 ml-1"
+          } rounded-2xl border p-6 flex flex-col overflow-hidden min-h-0`}
           style={{
+            ...(isStudioExpanded ? {} : { width: `${studioWidth}px` }),
             backgroundColor: "var(--bg-studio)",
             borderColor: "var(--border-studio)",
             boxShadow: "var(--shadow-studio)",
@@ -561,54 +606,137 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
               Выберите отклик в списке слева, чтобы посмотреть письмо и подготовить напоминание для HR
             </div>
           ) : (
-            <div className="flex-1 min-h-0 flex flex-col gap-4">
-              {/* Шапка предпросмотра */}
-              <div className="flex items-start gap-3.5 shrink-0">
+            <div className="flex-1 min-h-0 flex flex-col gap-3.5">
+              {/* Шапка предпросмотра (компактная полоса в широком режиме) */}
+              {isStudioExpanded ? (
                 <div
-                  className="w-13 h-13 rounded-xl border shrink-0 flex items-center justify-center text-[16px] font-bold"
-                  style={{
-                    backgroundColor: "var(--bg-surface)",
-                    borderColor: "var(--border-hairline)",
-                    color: "var(--text-primary)",
-                  }}
+                  className="flex items-center justify-between gap-3 pb-3 border-b shrink-0 flex-wrap"
+                  style={{ borderColor: "var(--border-hairline)" }}
                 >
-                  {getCompanyInitials(selectedVac.company)}
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      data-testid="btn-back-to-apps-list"
+                      onClick={() => setStudioExpanded(false)}
+                      className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <ArrowLeft size={14} strokeWidth={2} />
+                      <span>К списку откликов</span>
+                    </button>
+                    <div
+                      className="w-9 h-9 rounded-lg border shrink-0 flex items-center justify-center text-[13px] font-bold"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {getCompanyInitials(selectedVac.company)}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[14.5px] font-bold truncate" style={{ color: "var(--text-primary)" }}>
+                        {selectedVac.title}
+                      </div>
+                      <div className="text-[12.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                        {selectedVac.company || "Компания не указана"} · {formatDaysAgoRu(selectedDays)} · {selectedStatusLabel}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selectedVac.url && (
+                      <a
+                        href={selectedVac.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1"
+                      >
+                        <span>Оригинал</span>
+                        <ArrowUpRight size={14} strokeWidth={2} />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySummary(selectedVac)}
+                      className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Sparkles size={13.5} strokeWidth={1.85} />
+                      <span>Скопировать сводку</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-studio-expand"
+                      onClick={toggleStudioExpanded}
+                      title="Свернуть панель"
+                      aria-label="Свернуть панель"
+                      className="btn-outline h-8.5 w-8.5 rounded-xl inline-flex items-center justify-center"
+                    >
+                      <Minimize2 size={14.5} strokeWidth={2} />
+                    </button>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="text-[16px] font-bold truncate" style={{ color: "var(--text-primary)" }}>
-                    {selectedVac.company || "Компания не указана"}
+              ) : (
+                <>
+                  <div className="flex items-start gap-3.5 shrink-0">
+                    <div
+                      className="w-13 h-13 rounded-xl border shrink-0 flex items-center justify-center text-[16px] font-bold"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {getCompanyInitials(selectedVac.company)}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-[16px] font-bold truncate" style={{ color: "var(--text-primary)" }}>
+                          {selectedVac.company || "Компания не указана"}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-studio-expand"
+                          onClick={toggleStudioExpanded}
+                          title="Развернуть панель"
+                          aria-label="Развернуть панель"
+                          className="btn-outline h-8 w-8 rounded-lg inline-flex items-center justify-center shrink-0"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <Maximize2 size={14} strokeWidth={2} />
+                        </button>
+                      </div>
+                      <div className="text-[14.5px] font-medium leading-snug line-clamp-2" style={{ color: "var(--text-primary)" }}>
+                        {selectedVac.title}
+                      </div>
+                      <div className="text-[13px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+                        {formatDaysAgoRu(selectedDays)} · {selectedStatusLabel}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-[14.5px] font-medium leading-snug line-clamp-2" style={{ color: "var(--text-primary)" }}>
-                    {selectedVac.title}
-                  </div>
-                  <div className="text-[13px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                    {formatDaysAgoRu(selectedDays)} · {selectedStatusLabel}
-                  </div>
-                </div>
-              </div>
 
-              {/* Ссылки действий */}
-              <div className="flex items-center gap-2 flex-wrap shrink-0">
-                {selectedVac.url && (
-                  <a
-                    href={selectedVac.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1"
-                  >
-                    <span>Оригинал</span>
-                    <ArrowUpRight size={14} strokeWidth={2} />
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleCopySummary(selectedVac)}
-                  className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
-                >
-                  <Sparkles size={13.5} strokeWidth={1.85} />
-                  <span>Скопировать сводку</span>
-                </button>
-              </div>
+                  {/* Ссылки действий */}
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {selectedVac.url && (
+                      <a
+                        href={selectedVac.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1"
+                      >
+                        <span>Оригинал</span>
+                        <ArrowUpRight size={14} strokeWidth={2} />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySummary(selectedVac)}
+                      className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Sparkles size={13.5} strokeWidth={1.85} />
+                      <span>Скопировать сводку</span>
+                    </button>
+                  </div>
+                </>
+              )}
 
               {/* Сегментированный переключатель: Отправленное письмо | Напомнить HR | К собеседованию */}
               {selectedVac.user_status !== "irrelevant" && (
@@ -795,10 +923,70 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 </div>
               )}
 
-              {/* Вкладка 3: К собеседованию */}
+              {/* Вкладка 3: К собеседованию (Шпаргалка + Тренажёр и HR) */}
               {previewTab === "interview" && selectedVac.user_status !== "irrelevant" && (
                 <div data-testid="interview-prep-card" className="flex-1 min-h-0 flex flex-col gap-3">
-                  {!currentInterviewPrep ? (
+                  <div
+                    className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border shrink-0"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      data-interview-mode="prep"
+                      onClick={() => setInterviewMode("prep")}
+                      className="h-8 px-2 rounded-md text-[12.5px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center"
+                      style={
+                        interviewMode === "prep"
+                          ? {
+                              backgroundColor: "var(--bg-surface)",
+                              color: "var(--accent-soft-text)",
+                              boxShadow: "var(--shadow-card)",
+                              fontWeight: 600,
+                            }
+                          : { color: "var(--text-secondary)" }
+                      }
+                    >
+                      Шпаргалка
+                    </button>
+                    <button
+                      type="button"
+                      data-interview-mode="simulator"
+                      onClick={() => setInterviewMode("simulator")}
+                      className="h-8 px-2 rounded-md text-[12.5px] leading-none whitespace-nowrap font-medium transition-all inline-flex items-center justify-center"
+                      style={
+                        interviewMode === "simulator"
+                          ? {
+                              backgroundColor: "var(--bg-surface)",
+                              color: "var(--accent-soft-text)",
+                              boxShadow: "var(--shadow-card)",
+                              fontWeight: 600,
+                            }
+                          : { color: "var(--text-secondary)" }
+                      }
+                    >
+                      Тренажёр и HR
+                    </button>
+                  </div>
+
+                  {interviewMode === "simulator" ? (
+                    <InterviewSimulatorPanel
+                      vacancyId={selectedVac.id}
+                      vacancyTitle={selectedVac.title}
+                      company={selectedVac.company}
+                      profileId={profileId}
+                      genderMode={genderMode}
+                      targetLanguage={targetLanguage}
+                      isExpanded={isStudioExpanded}
+                      onNotify={onNotify}
+                      onRequestQuestion={(payload) => api.requestInterviewSimQuestion(payload)}
+                      onEvaluateAnswer={(payload) => api.evaluateInterviewSimAnswer(payload)}
+                      onSuggestHrReplies={(payload) => api.suggestHrReplies(payload)}
+                      onTranscribeAudio={(payload) => api.transcribeInterviewAudio(payload)}
+                    />
+                  ) : !currentInterviewPrep ? (
                     interviewLoadingId === selectedVac.id ? (
                       <div
                         className="flex-1 min-h-0 rounded-xl border p-5 flex flex-col justify-center gap-3.5 animate-pulse"

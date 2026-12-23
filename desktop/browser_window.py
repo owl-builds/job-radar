@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from desktop.icon_gen import ensure_app_ico_file, set_windows_app_user_model_id
+
 logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -357,6 +359,180 @@ class OtklikJsApi:
             }
 
 
+_IMAGE_ICON = 1
+_LR_LOADFROMFILE = 0x0010
+_WM_SETICON = 0x0080
+_ICON_SMALL = 0
+_ICON_BIG = 1
+_SM_CXICON = 11
+_SM_CYICON = 12
+_SM_CXSMICON = 49
+_SM_CYSMICON = 50
+_SW_RESTORE = 9
+
+
+def focus_native_window_by_title(
+    title: str = NATIVE_WINDOW_TITLE,
+    *,
+    platform_name: str | None = None,
+) -> bool:
+    """Находит существующее окно Windows по заголовку, разворачивает и выводит в фокус."""
+    eff_platform = platform_name if platform_name is not None else sys.platform
+    if eff_platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+
+        hwnd = user32.FindWindowW(None, str(title or NATIVE_WINDOW_TITLE))
+        if not hwnd:
+            return False
+        user32.ShowWindow(hwnd, _SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception as exc:
+        logger.debug("Не удалось сфокусировать окно %r через Win32: %s", title, exc)
+        return False
+
+
+def _extract_window_hwnd(window: Any, title: str | None = None, *, user32: Any = None) -> int:
+    """Извлекает HWND нативного окна из WinForms-объекта pywebview или через FindWindowW."""
+    native = getattr(window, "native", None)
+    if native is not None:
+        raw_handle = getattr(native, "Handle", None)
+        if raw_handle is not None:
+            try:
+                if hasattr(raw_handle, "ToInt64"):
+                    hwnd_val = int(raw_handle.ToInt64())
+                else:
+                    hwnd_val = int(raw_handle)
+                if hwnd_val:
+                    return hwnd_val
+            except (TypeError, ValueError, OSError):
+                pass
+        for attr in ("hwnd", "Handle"):
+            cand = getattr(native, attr, None)
+            if cand is not None:
+                try:
+                    hwnd_val = int(cand)
+                    if hwnd_val:
+                        return hwnd_val
+                except (TypeError, ValueError):
+                    continue
+
+    direct_hwnd = getattr(window, "_hwnd", None)
+    if direct_hwnd:
+        try:
+            hwnd_val = int(direct_hwnd)
+            if hwnd_val:
+                return hwnd_val
+        except (TypeError, ValueError):
+            pass
+
+    if user32 is not None:
+        lookup_title = str(title or getattr(window, "title", "") or NATIVE_WINDOW_TITLE)
+        found = user32.FindWindowW(None, lookup_title)
+        if found:
+            return int(found)
+    return 0
+
+
+def apply_win32_window_icon(
+    window: Any,
+    ico_path: Path,
+    *,
+    title: str | None = None,
+    platform_name: str | None = None,
+) -> tuple[bool, list[int]]:
+    """Принудительно выставляет иконку ICON_SMALL/ICON_BIG окну Windows через WM_SETICON."""
+    eff_platform = platform_name if platform_name is not None else sys.platform
+    if eff_platform != "win32":
+        return False, []
+    icon_file = Path(ico_path)
+    if not icon_file.is_file():
+        return False, []
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+
+        hwnd = _extract_window_hwnd(window, title=title, user32=user32)
+        if not hwnd:
+            return False, []
+
+        cx_sm = max(16, int(user32.GetSystemMetrics(_SM_CXSMICON) or 16))
+        cy_sm = max(16, int(user32.GetSystemMetrics(_SM_CYSMICON) or 16))
+        cx_big = max(32, int(user32.GetSystemMetrics(_SM_CXICON) or 32))
+        cy_big = max(32, int(user32.GetSystemMetrics(_SM_CYICON) or 32))
+
+        icon_str = str(icon_file.resolve())
+        hicon_sm = user32.LoadImageW(None, icon_str, _IMAGE_ICON, cx_sm, cy_sm, _LR_LOADFROMFILE)
+        hicon_big = user32.LoadImageW(None, icon_str, _IMAGE_ICON, cx_big, cy_big, _LR_LOADFROMFILE)
+
+        handles: list[int] = []
+        if hicon_sm:
+            user32.SendMessageW(hwnd, _WM_SETICON, _ICON_SMALL, int(hicon_sm))
+            handles.append(int(hicon_sm))
+        if hicon_big:
+            user32.SendMessageW(hwnd, _WM_SETICON, _ICON_BIG, int(hicon_big))
+            handles.append(int(hicon_big))
+        return bool(handles), handles
+    except Exception as exc:
+        logger.debug("Не удалось применить иконку окна через WM_SETICON: %s", exc)
+        return False, []
+
+
+def _destroy_win32_icons(handles: list[int]) -> None:
+    """Освобождает хэндлы Win32-иконок при закрытии окна."""
+    if not handles or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+        for handle in handles:
+            if handle:
+                try:
+                    user32.DestroyIcon(handle)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 class NativeWebViewController:
     """Управляет жизненным циклом нативного окна Windows на базе pywebview / WebView2."""
 
@@ -373,6 +549,7 @@ class NativeWebViewController:
         start_hidden: bool = False,
         storage_path: Path | None = None,
         downloads_dir: Path | None = None,
+        icon_path: Path | None = None,
         webview_module: Any | None = None,
         import_fn: Callable[[str], Any] | None = None,
         on_window_closed: Callable[[], None] | None = None,
@@ -386,6 +563,7 @@ class NativeWebViewController:
         self.minimize_to_tray = bool(minimize_to_tray)
         self.start_hidden = bool(start_hidden)
         self.storage_path = Path(storage_path) if storage_path is not None else None
+        self.icon_path = Path(icon_path) if icon_path is not None else None
         self._webview_module = webview_module
         self._import_fn = import_fn
         self._on_window_closed = on_window_closed
@@ -398,6 +576,8 @@ class NativeWebViewController:
         self._running = False
         self._hidden = bool(start_hidden)
         self._hide_timer: threading.Timer | None = None
+        self._window_hicons: list[int] = []
+        self._icon_applied = False
 
     @property
     def started(self) -> bool:
@@ -449,6 +629,34 @@ class NativeWebViewController:
                 return False
         return True
 
+    def _resolve_icon_path(self) -> Path | None:
+        if self.icon_path is not None and self.icon_path.is_file():
+            return self.icon_path
+        if self._webview_module is None:
+            try:
+                target_dir = self.storage_path.parent if self.storage_path is not None else None
+                ico = ensure_app_ico_file(target_dir)
+                self.icon_path = ico
+                return ico
+            except Exception as exc:
+                logger.debug("Не удалось подготовить иконку окна: %s", exc)
+        return self.icon_path if (self.icon_path is not None and self.icon_path.is_file()) else None
+
+    def _apply_window_icon(self) -> bool:
+        with self._lock:
+            if self._icon_applied:
+                return True
+            win = self._window
+            ico = self.icon_path
+        if win is None or ico is None or not ico.is_file():
+            return False
+        ok, handles = apply_win32_window_icon(win, ico, title=self.title)
+        if ok:
+            with self._lock:
+                self._window_hicons.extend(handles)
+                self._icon_applied = True
+        return ok
+
     def show_and_focus(self) -> bool:
         """Мгновенно показывает окно из трея и выводит его на передний план."""
         with self._lock:
@@ -457,6 +665,7 @@ class NativeWebViewController:
             if win is None:
                 return False
             self._hidden = False
+            need_icon = not self._icon_applied
 
         try:
             if hasattr(win, "restore"):
@@ -465,12 +674,16 @@ class NativeWebViewController:
                 except Exception:
                     pass
             win.show()
+            if need_icon:
+                self._apply_window_icon()
             if hasattr(win, "on_top"):
                 try:
                     win.on_top = True
                     win.on_top = False
                 except Exception:
                     pass
+            if sys.platform == "win32" and self._webview_module is None:
+                focus_native_window_by_title(self.title)
             return True
         except Exception as exc:
             logger.warning("Не удалось показать нативное окно: %s", exc)
@@ -519,6 +732,8 @@ class NativeWebViewController:
             raise RuntimeError("Библиотека pywebview не установлена")
 
         self._configure_webview_settings(wv)
+        set_windows_app_user_model_id()
+        eff_icon_path = self._resolve_icon_path()
 
         create_kwargs = _filter_supported_kwargs(
             wv.create_window,
@@ -538,6 +753,7 @@ class NativeWebViewController:
         with self._lock:
             self._window = window
             self._running = True
+            self._icon_applied = False
 
         events = getattr(window, "events", None)
         if events is not None and hasattr(events, "closing"):
@@ -545,10 +761,16 @@ class NativeWebViewController:
                 events.closing += self.handle_closing
             except Exception as exc:
                 logger.debug("Не удалось подписаться на closing: %s", exc)
+        if events is not None and hasattr(events, "shown"):
+            try:
+                events.shown += self._apply_window_icon
+            except Exception as exc:
+                logger.debug("Не удалось подписаться на shown: %s", exc)
 
         def _on_gui_ready() -> None:
             with self._lock:
                 self._started = True
+            self._apply_window_icon()
             if on_started is not None:
                 try:
                     on_started()
@@ -560,6 +782,8 @@ class NativeWebViewController:
             "gui": self.gui,
             "debug": False,
         }
+        if eff_icon_path is not None and eff_icon_path.is_file():
+            start_raw["icon"] = str(eff_icon_path)
         if self.storage_path is not None:
             self.storage_path.mkdir(parents=True, exist_ok=True)
             start_raw["private_mode"] = False
@@ -576,6 +800,10 @@ class NativeWebViewController:
                 self._running = False
                 self._window = None
                 closed_unexpectedly = not self._allow_close
+                handles_to_free = list(self._window_hicons)
+                self._window_hicons.clear()
+                self._icon_applied = False
+            _destroy_win32_icons(handles_to_free)
             self.js_api._attach_window(None, None)
             if closed_unexpectedly and self._on_window_closed is not None:
                 try:
@@ -645,6 +873,7 @@ def open_desktop_window(
     start_hidden: bool = False,
     storage_path: Path | None = None,
     downloads_dir: Path | None = None,
+    icon_path: Path | None = None,
     webview_module: Any | None = None,
     import_fn: Callable[[str], Any] | None = None,
     webview2_available_fn: Callable[[], bool] | None = None,
@@ -685,6 +914,7 @@ def open_desktop_window(
             start_hidden=start_hidden,
             storage_path=storage_path,
             downloads_dir=downloads_dir,
+            icon_path=icon_path,
             webview_module=webview_module,
             import_fn=import_fn,
             on_window_closed=on_window_closed,
@@ -695,7 +925,7 @@ def open_desktop_window(
             controller.run(on_started=on_started)
             return "pywebview"
         except Exception as exc:
-            logger.warning(
+            logger.exception(
                 "Не удалось запустить нативное окно WebView2 (%s), переход на fallback Edge/браузер",
                 exc,
             )

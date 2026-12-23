@@ -21,10 +21,16 @@ from dotenv import dotenv_values
 from desktop.autostart import is_autostart_enabled, set_autostart_enabled
 from desktop.browser_window import (
     NativeWebViewController,
+    focus_native_window_by_title,
     open_app_window,
+    open_desktop_window,
     select_window_backend,
 )
-from desktop.icon_gen import generate_otklik_icon
+from desktop.icon_gen import (
+    ensure_app_ico_file,
+    generate_otklik_icon,
+    set_windows_app_user_model_id,
+)
 from desktop.notifications import register_tray_notifier, unregister_tray_notifier
 from desktop.single_instance import (
     IPC_SHOW_WINDOW_MSG,
@@ -32,8 +38,14 @@ from desktop.single_instance import (
     SingleInstanceGuard,
     cleanup_stale_runtime,
     get_ipc_window_name,
+    is_pid_alive,
+    is_running_instance_outdated,
     notify_existing_instance_show,
+    probe_clipper_ping,
+    read_runtime_info,
     remove_runtime_info,
+    stop_existing_instance,
+    wait_for_server_ready,
     write_runtime_info,
 )
 
@@ -477,7 +489,9 @@ class DesktopTrayApp:
         self._tooltip = truncate_utf16("Отклик - локальный помощник по вакансиям")
 
     def open_or_focus_window(self) -> Any:
-        """Поднимает существующее нативное окно или открывает fallback-окно."""
+        """Поднимает существующее нативное окно или открывает fallback-окно при живом сервере."""
+        if self.shutdown_event.is_set():
+            return None
         with self._state_lock:
             native = self._native_controller
         if native is not None and native.is_alive:
@@ -485,6 +499,9 @@ class DesktopTrayApp:
                 return "pywebview"
         if self._custom_open_window_fn is not None:
             return self._custom_open_window_fn(self.url, prefer_tab=self.prefer_tab)
+        if not wait_for_server_ready(self.url, timeout=3.0, poll_interval=0.15):
+            logger.warning("Отказ открытия окна: локальный сервер %s не отвечает HTTP 200", self.url)
+            return None
         return open_app_window(self.url, prefer_tab=self.prefer_tab, clean_flags=True)
 
     def request_shutdown(self, reason: str = "requested") -> None:
@@ -941,7 +958,7 @@ class DesktopTrayApp:
         self._server_thread.start()
 
     def cleanup(self) -> None:
-        """Идемпотентно останавливает нативное окно, иконку, поллер, сервер, runtime JSON и мьютекс."""
+        """Идемпотентно останавливает нативное окно, сервер, runtime JSON, иконку, поллер и мьютекс."""
         with self._cleanup_lock:
             if self._cleaned:
                 return
@@ -950,15 +967,8 @@ class DesktopTrayApp:
         self.request_shutdown("cleanup")
         self._remove_tray_icon()
 
-        if self._tray_thread is not None and self._tray_thread.is_alive():
-            if threading.current_thread() is not self._tray_thread:
-                self._tray_thread.join(timeout=3.0)
-
-        if self.poller is not None:
-            try:
-                self.poller.stop(timeout=2.0)
-            except Exception as exc:
-                logger.debug("Ошибка остановки поллера Telegram: %s", exc)
+        # Сразу удаляем runtime JSON и закрываем HTTP-сервер, чтобы новый запуск не поймал умирающий порт
+        remove_runtime_info(self.base_dir, expected_pid=os.getpid())
 
         if self._server_thread is not None:
             if self._server_thread.is_alive():
@@ -972,6 +982,16 @@ class DesktopTrayApp:
             self.server.server_close()
         except Exception:
             pass
+
+        if self._tray_thread is not None and self._tray_thread.is_alive():
+            if threading.current_thread() is not self._tray_thread:
+                self._tray_thread.join(timeout=3.0)
+
+        if self.poller is not None:
+            try:
+                self.poller.stop(timeout=1.5)
+            except Exception as exc:
+                logger.debug("Ошибка остановки поллера Telegram: %s", exc)
 
         self._release_win32_resources()
 
@@ -1007,10 +1027,18 @@ class DesktopTrayApp:
             return bool(self._icon_added or holder["ok"])
 
     def run(self, *, on_ready: Callable[[DesktopTrayApp, RuntimeInfo], None] | None = None) -> int:
-        """Запускает HTTP-сервер, нативное окно (или fallback) и цикл трея."""
+        """Запускает HTTP-сервер, ждет HTTP 200, затем открывает нативное окно и цикл трея."""
         try:
-            info = write_runtime_info(self.base_dir, self.port, pid=os.getpid())
             self._start_http_server()
+
+            # Ни одно окно не открывается до реального HTTP 200 от /api/v4/clipper/ping
+            ping_url = f"{self.url}/api/v4/clipper/ping"
+            if not wait_for_server_ready(ping_url, timeout=12.0, poll_interval=0.15):
+                logger.error("Локальный HTTP-сервер не ответил HTTP 200 на %s за 12с", ping_url)
+                return 1
+
+            info = write_runtime_info(self.base_dir, self.port, pid=os.getpid())
+            logger.info("Локальный сервер Отклика готов на %s (PID %s)", self.url, info.pid)
 
             if on_ready is not None:
                 on_ready(self, info)
@@ -1022,6 +1050,7 @@ class DesktopTrayApp:
                     minimize_to_tray=tray_active,
                     start_hidden=self.minimized,
                     storage_path=self.base_dir / ".state" / "webview2",
+                    icon_path=self.icon_path,
                     on_window_closed=lambda: self.request_shutdown("window_closed"),
                 )
                 with self._state_lock:
@@ -1034,13 +1063,13 @@ class DesktopTrayApp:
                         self._tray_thread.join(timeout=3.0)
                     return 0
                 except Exception as exc:
-                    logger.warning(
+                    logger.exception(
                         "Ошибка инициализации нативного окна WebView2 (%s), переход на fallback Edge/браузер",
                         exc,
                     )
                     with self._state_lock:
                         self._native_controller = None
-                    if not self.minimized:
+                    if not self.minimized and not self.shutdown_event.is_set():
                         self._dispatch_async("fallback-open", self.open_or_focus_window)
                     if tray_active and self._tray_thread is not None:
                         while self._tray_thread.is_alive() and not self.shutdown_event.is_set():
@@ -1064,6 +1093,95 @@ class DesktopTrayApp:
         return 0
 
 
+def _ensure_icon_path(resolved: Path) -> Path | None:
+    try:
+        return ensure_app_ico_file(resolved / ".state")
+    except Exception as exc:
+        logger.warning("Не удалось сгенерировать расширенную иконку приложения: %s", exc)
+        try:
+            return generate_otklik_icon(base_dir=resolved)
+        except Exception as exc2:
+            logger.warning("Не удалось сгенерировать иконку трея: %s", exc2)
+            return None
+
+
+def _try_notify_ipc_with_retries(resolved: Path, *, attempts: int = 3, delay: float = 0.15) -> bool:
+    for idx in range(max(1, int(attempts))):
+        if notify_existing_instance_show(resolved):
+            return True
+        if idx + 1 < attempts:
+            time.sleep(delay)
+    return False
+
+
+def _replace_and_reacquire(
+    guard: SingleInstanceGuard,
+    resolved: Path,
+    old_info: RuntimeInfo | None,
+    *,
+    reason: str,
+) -> bool:
+    """Останавливает старый/зомби экземпляр и ждет освобождения мьютекса и порта до 8с."""
+    old_port: int | None = None
+    if old_info is not None:
+        old_port = old_info.port
+        logger.info(
+            "Останавливаю предыдущий экземпляр (%s) на %s (PID %s)...",
+            reason,
+            old_info.url,
+            old_info.pid,
+        )
+        stop_existing_instance(old_info, resolved, soft_timeout=2.0, wait_timeout=8.0, poll_interval=0.2)
+    else:
+        logger.info("Ожидаю освобождения Win32 Mutex (%s)...", reason)
+
+    reacquired = guard.wait_and_acquire(timeout=8.0, poll_interval=0.2, old_port=old_port)
+    if not reacquired:
+        logger.warning(
+            "Не удалось захватить мьютекс за 8с после остановки экземпляра (%s) для %s",
+            reason,
+            resolved,
+        )
+    return reacquired
+
+
+def _wake_running_instance(
+    existing: RuntimeInfo,
+    resolved: Path,
+    *,
+    minimized: bool,
+    prefer_tab: bool,
+    use_native_window: bool,
+    open_window_fn: Callable[..., Any] | None,
+) -> int:
+    """Фокусирует существующее нативное окно актуального экземпляра без ложного Edge."""
+    logger.info("Отклик уже запущен на %s (PID %s)", existing.url, existing.pid)
+    if minimized:
+        return 0
+    if prefer_tab or open_window_fn is not None:
+        open_fn = open_window_fn if open_window_fn is not None else open_app_window
+        open_fn(existing.url, prefer_tab=prefer_tab)
+        return 0
+    if _try_notify_ipc_with_retries(resolved, attempts=3, delay=0.15):
+        return 0
+    if use_native_window and focus_native_window_by_title():
+        return 0
+    if use_native_window and select_window_backend(prefer_tab=False, prefer_native=True) == "pywebview":
+        icon_path = _ensure_icon_path(resolved)
+        open_desktop_window(
+            existing.url,
+            prefer_tab=False,
+            prefer_native=True,
+            minimize_to_tray=False,
+            start_hidden=False,
+            storage_path=resolved / ".state" / "webview2",
+            icon_path=icon_path,
+        )
+        return 0
+    open_app_window(existing.url, prefer_tab=False, clean_flags=True)
+    return 0
+
+
 def run_desktop_app(
     base_dir: Path,
     *,
@@ -1075,38 +1193,68 @@ def run_desktop_app(
     on_ready: Callable[[DesktopTrayApp, RuntimeInfo], None] | None = None,
     open_window_fn: Callable[..., Any] | None = None,
 ) -> int:
-    """Точка входа настольного приложения Отклик v4.2."""
+    """Точка входа настольного приложения Отклик v4.3."""
+    set_windows_app_user_model_id()
     resolved = Path(base_dir).resolve()
-    open_fn = open_window_fn if open_window_fn is not None else open_app_window
 
     guard = SingleInstanceGuard(resolved)
     if not guard.acquire():
         existing = guard.find_existing_instance(retries=5, retry_delay=0.2)
         if existing is not None:
-            logger.info("Отклик уже запущен на %s (PID %s)", existing.url, existing.pid)
-            if not minimized:
-                if prefer_tab or open_window_fn is not None:
-                    open_fn(existing.url, prefer_tab=prefer_tab)
-                elif not notify_existing_instance_show(resolved):
-                    open_app_window(existing.url, prefer_tab=False, clean_flags=True)
-            return 0
-        # Защита от застрявшего состояния: повторно проверим и очистим мёртвый файл
-        cleanup_stale_runtime(resolved)
-        logger.warning("Не удалось захватить мьютекс единственного экземпляра для %s", resolved)
-        return 1
+            ping_ok, _ = probe_clipper_ping(existing.url, timeout=1.5)
+            if not ping_ok:
+                # Зомби-процесс: порт мертв -> гасим, ждем мьютекс и поднимаем свежий сервер
+                if not _replace_and_reacquire(guard, resolved, existing, reason="zombie_port_dead"):
+                    return 1
+            elif is_running_instance_outdated(existing, resolved):
+                # Устаревшая версия / web_dist_hash -> гасим, ждем порт+мьютекс и стартуем свежий сервер
+                if not _replace_and_reacquire(guard, resolved, existing, reason="outdated_version"):
+                    return 1
+            else:
+                # Актуальный экземпляр жив (clipper/ping == 200) -> пробуждаем окно, не трогая сервер
+                return _wake_running_instance(
+                    existing,
+                    resolved,
+                    minimized=minimized,
+                    prefer_tab=prefer_tab,
+                    use_native_window=use_native_window,
+                    open_window_fn=open_window_fn,
+                )
+        else:
+            # Мьютекс занят, но сервер не отвечает (процесс завершается или завис как зомби)
+            raw_info = read_runtime_info(resolved)
+            zombie_info = raw_info if (raw_info is not None and is_pid_alive(raw_info.pid)) else None
+            if not _replace_and_reacquire(
+                guard,
+                resolved,
+                zombie_info,
+                reason="exiting_or_zombie_mutex",
+            ):
+                # Последний шанс: возможно, параллельно запущенный экземпляр успел подняться
+                late = guard.find_existing_instance(retries=2, retry_delay=0.2)
+                if late is not None:
+                    late_ok, _ = probe_clipper_ping(late.url, timeout=1.5)
+                    if late_ok and not is_running_instance_outdated(late, resolved):
+                        return _wake_running_instance(
+                            late,
+                            resolved,
+                            minimized=minimized,
+                            prefer_tab=prefer_tab,
+                            use_native_window=use_native_window,
+                            open_window_fn=open_window_fn,
+                        )
+                cleanup_stale_runtime(resolved)
+                logger.warning("Не удалось захватить мьютекс единственного экземпляра для %s", resolved)
+                return 1
 
     cleanup_stale_runtime(resolved)
 
-    icon_path: Path | None = None
-    try:
-        icon_path = generate_otklik_icon(base_dir=resolved)
-    except Exception as exc:
-        logger.warning("Не удалось сгенерировать иконку трея: %s", exc)
+    icon_path = _ensure_icon_path(resolved)
 
-    from job_radar.gui_setup import create_setup_server
+    from job_radar.gui_setup import create_setup_server_preferred_port
 
     try:
-        srv = create_setup_server(resolved, port=0)
+        srv = create_setup_server_preferred_port(resolved)
     except Exception:
         guard.release()
         raise

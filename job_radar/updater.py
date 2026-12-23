@@ -1,4 +1,4 @@
-"""Безопасное автообновление Отклик (Otklik) через GitHub Releases строго на Python stdlib."""
+"""Безопасное автообновление Отклик (Otklik) через GitHub Releases с SSL fallback через хранилище ОС."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -19,12 +20,15 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import certifi
+import requests
+from requests.adapters import HTTPAdapter
 
 from job_radar import __version__
 
@@ -76,6 +80,7 @@ PRESERVED_GLOBS: tuple[str, ...] = (
     "*.doc",
     "*.rtf",
 )
+PRESERVED_PATHS: frozenset[str] = PRESERVED_ROOT_ENTRIES | frozenset(PRESERVED_GLOBS)
 ALLOWED_PROFILE_TEMPLATE = "profiles/example_universal.yaml"
 
 _GIT_BLOCK_MSG = (
@@ -83,6 +88,18 @@ _GIT_BLOCK_MSG = (
 )
 _NO_ASSET_MSG = "В релизе на GitHub не найден архив Otklik-v*.zip"
 _HOST_BLOCK_MSG = "Загрузка разрешена только с github.com и objects.githubusercontent.com"
+SSL_OR_NETWORK_ERROR_MSG = (
+    "Не удалось подключиться к GitHub для проверки обновлений (ошибка SSL-сертификата или сети)."
+)
+_RAW_ERROR_MARKERS: tuple[str, ...] = (
+    "<urlopen error",
+    "certificate_verify_failed",
+    "_ssl.c",
+    "traceback",
+    "sslerror",
+    "maxretryerror",
+    "connectionerror",
+)
 
 _DASH_RE = re.compile(r"[\u2012\u2013\u2014\u2015\u2212]")
 _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
@@ -204,21 +221,97 @@ def is_preserved_relpath(rel_path: str | Path) -> bool:
     return False
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Разрешает редиректы только внутри allowlist доменов GitHub HTTPS."""
+class _SystemSSLAdapter(HTTPAdapter):
+    """HTTP-адаптер requests с системным хранилищем сертификатов ОС (без verify=False)."""
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        if not is_allowed_download_url(newurl):
+    @staticmethod
+    def _build_system_context() -> ssl.SSLContext:
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+        ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
+        return ctx
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["ssl_context"] = self._build_system_context()
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["ssl_context"] = self._build_system_context()
+        return super().proxy_manager_for(*args, **kwargs)
+
+
+def _safe_user_error_message(exc: Exception) -> str:
+    """Преобразует исключение в короткое понятное сообщение на русском без технических деталей."""
+    if isinstance(exc, UpdaterError):
+        raw = _sanitize_text(str(exc))
+        low = raw.lower()
+        if raw and not any(marker in low for marker in _RAW_ERROR_MARKERS):
+            return raw
+        return SSL_OR_NETWORK_ERROR_MSG
+    return SSL_OR_NETWORK_ERROR_MSG
+
+
+def _requests_get_with_ssl_fallback(
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout: float,
+    stream: bool = False,
+    enforce_allowlist: bool = False,
+    max_redirects: int = 5,
+) -> requests.Response:
+    """Выполняет GET через certifi, а при SSLError повторяет через системное хранилище сертификатов."""
+    cur_url = str(url or "").strip()
+    for _ in range(max_redirects + 1):
+        if enforce_allowlist and not is_allowed_download_url(cur_url):
             raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        resp: requests.Response
+        try:
+            with requests.Session() as sess:
+                resp = sess.get(
+                    cur_url,
+                    headers=headers,
+                    timeout=timeout,
+                    verify=certifi.where(),
+                    stream=stream,
+                    allow_redirects=not enforce_allowlist,
+                )
+        except requests.exceptions.SSLError as ssl_exc:
+            logger.warning(
+                "SSL-ошибка через certifi для %s: %s. Повторяю через системное хранилище сертификатов.",
+                cur_url,
+                ssl_exc,
+            )
+            with requests.Session() as sys_sess:
+                sys_sess.mount("https://", _SystemSSLAdapter())
+                resp = sys_sess.get(
+                    cur_url,
+                    headers=headers,
+                    timeout=timeout,
+                    verify=True,
+                    stream=stream,
+                    allow_redirects=not enforce_allowlist,
+                )
+
+        if enforce_allowlist and resp.status_code in (301, 302, 303, 307, 308):
+            location = str(resp.headers.get("Location") or "").strip()
+            resp.close()
+            if not location:
+                raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
+            next_url = urllib.parse.urljoin(cur_url, location)
+            if not is_allowed_download_url(next_url):
+                raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
+            cur_url = next_url
+            continue
+
+        try:
+            resp.raise_for_status()
+        except Exception:
+            resp.close()
+            raise
+        return resp
+
+    raise UpdaterError("Превышено число перенаправлений при загрузке обновления", reason="too_many_redirects")
 
 
 def _state_path(base_dir: Path) -> Path:
@@ -256,11 +349,24 @@ def clear_update_cache(base_dir: Path | None = None) -> None:
 
 
 def _default_fetch_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener()
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read(_MAX_JSON_BYTES)
-    data = json.loads(raw.decode("utf-8", errors="replace"))
+    resp = _requests_get_with_ssl_fallback(
+        url,
+        headers=headers,
+        timeout=timeout,
+        stream=True,
+        enforce_allowlist=False,
+    )
+    try:
+        buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=32 * 1024):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > _MAX_JSON_BYTES:
+                raise UpdaterError("Ответ GitHub API превышает допустимый размер", reason="bad_response")
+        data = json.loads(bytes(buf).decode("utf-8", errors="replace"))
+    finally:
+        resp.close()
     if not isinstance(data, dict):
         raise UpdaterError("GitHub API вернул неожиданный формат ответа", reason="bad_response")
     return data
@@ -275,28 +381,51 @@ def _default_download_to_file(
 ) -> None:
     if not is_allowed_download_url(url):
         raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    resp = _requests_get_with_ssl_fallback(
+        url,
+        headers=headers,
+        timeout=timeout,
+        stream=True,
+        enforce_allowlist=True,
+    )
     total = 0
-    with opener.open(req, timeout=timeout) as resp, dest_path.open("wb") as out:
-        while True:
-            chunk = resp.read(64 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise UpdaterError("Размер загружаемого файла превышает допустимый лимит", reason="too_large")
-            out.write(chunk)
+    try:
+        with dest_path.open("wb") as out:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    raise UpdaterError(
+                        "Размер загружаемого файла превышает допустимый лимит",
+                        reason="too_large",
+                    )
+                out.write(chunk)
+    finally:
+        resp.close()
 
 
 def _default_download_text(url: str, headers: dict[str, str], timeout: float) -> str:
     if not is_allowed_download_url(url):
         raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read(_MAX_JSON_BYTES)
-    return raw.decode("utf-8", errors="replace")
+    resp = _requests_get_with_ssl_fallback(
+        url,
+        headers=headers,
+        timeout=timeout,
+        stream=True,
+        enforce_allowlist=True,
+    )
+    try:
+        buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=32 * 1024):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > _MAX_JSON_BYTES:
+                raise UpdaterError("Файл контрольных сумм превышает допустимый размер", reason="too_large")
+        return bytes(buf).decode("utf-8", errors="replace")
+    finally:
+        resp.close()
 
 
 def _extract_release_meta(payload: dict[str, Any]) -> dict[str, Any]:
@@ -457,15 +586,14 @@ def check_for_updates(
     try:
         release_json = fetcher(RELEASES_LATEST_URL, headers, REQUEST_TIMEOUT_SEC)
         meta = _extract_release_meta(release_json)
-    except (UpdaterError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        err_msg = str(exc) or "Не удалось проверить обновления на GitHub"
-        logger.warning("Проверка обновлений завершилась ошибкой: %s", err_msg)
+    except (UpdaterError, requests.RequestException, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        logger.warning("Проверка обновлений завершилась ошибкой: %s", exc)
         return _build_status_payload(
             root,
             current_version=cur_ver,
             cached=state,
             ok=not force,
-            error=err_msg,
+            error=_safe_user_error_message(exc),
         )
 
     checked_iso = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat()
@@ -941,13 +1069,21 @@ def prepare_and_apply_update(
     try:
         zip_path = temp_root / asset_name
         dl_file = download_file_fn or _default_download_to_file
-        dl_file(asset_url, zip_path, headers, 60.0)
+        try:
+            dl_file(asset_url, zip_path, headers, 60.0)
+        except (requests.RequestException, urllib.error.URLError, TimeoutError, OSError) as exc:
+            logger.warning("Ошибка загрузки архива обновления %s: %s", asset_url, exc)
+            raise UpdaterError(SSL_OR_NETWORK_ERROR_MSG, reason="network_error") from exc
 
         if sha256sums_url:
             if not is_allowed_download_url(sha256sums_url):
                 raise UpdaterError(_HOST_BLOCK_MSG, reason="blocked_host")
             dl_text = download_text_fn or _default_download_text
-            sums_text = dl_text(sha256sums_url, headers, REQUEST_TIMEOUT_SEC)
+            try:
+                sums_text = dl_text(sha256sums_url, headers, REQUEST_TIMEOUT_SEC)
+            except (requests.RequestException, urllib.error.URLError, TimeoutError, OSError) as exc:
+                logger.warning("Ошибка загрузки SHA256SUMS.txt %s: %s", sha256sums_url, exc)
+                raise UpdaterError(SSL_OR_NETWORK_ERROR_MSG, reason="network_error") from exc
             expected_sha = parse_sha256sums(sums_text, asset_name)
             if not expected_sha:
                 raise UpdaterError(

@@ -7,8 +7,10 @@ import io
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -19,6 +21,7 @@ from job_radar.db import VacancyDB
 from job_radar.gui_setup import create_setup_server
 from job_radar.updater import (
     CACHE_TTL_SEC,
+    PRESERVED_PATHS,
     GitCheckoutBlockedError,
     UpdaterError,
     apply_extracted_tree,
@@ -40,6 +43,13 @@ from job_radar.v4_intel.resume_tailor import (
     _build_deterministic_audit_edits,
     build_honesty_guard_context,
     extract_profile_facts,
+)
+from job_radar.v43_updater_api import (
+    handle_updates_apply,
+    handle_updates_dismiss,
+    handle_updates_status,
+    handle_v43_updates_get,
+    handle_v43_updates_post,
 )
 
 
@@ -474,3 +484,254 @@ def test_resume_tailor_deduplicates_synonymous_skill_word_order() -> None:
     after_low = kw_edits[0]["after"].lower()
     assert "логистика" in after_low
     assert "вэд и закупки" not in after_low
+
+
+def test_preserved_paths_contains_all_required_entries() -> None:
+    required = {
+        ".env",
+        "config.yaml",
+        "*.local.yaml",
+        "vacancies.db",
+        "vacancies.db-wal",
+        "vacancies.db-shm",
+        "*.otklik-keys",
+        ".venv",
+        "venv",
+        "output",
+        "logs",
+        ".backups",
+        ".update_state.json",
+        ".git",
+    }
+    missing = required - PRESERVED_PATHS
+    assert not missing, f"В PRESERVED_PATHS не хватает: {sorted(missing)}"
+
+
+def test_check_for_updates_silent_when_offline(tmp_path: Path) -> None:
+    clear_update_cache()
+
+    def offline_fetch(_url: str, _headers: dict[str, str], _timeout: float) -> dict[str, Any]:
+        raise urllib.error.URLError("network down")
+
+    st = check_for_updates(
+        tmp_path,
+        force=False,
+        current_version="4.3.0",
+        fetch_fn=offline_fetch,
+    )
+    assert st["ok"] is True
+    assert st["update_available"] is False
+    assert st["latest_version"] == ""
+    err_text = st.get("error", "")
+    assert "Не удалось подключиться к GitHub" in err_text
+    assert "network down" not in err_text
+    assert "<urlopen error" not in err_text
+
+
+def test_v43_updater_api_handlers(tmp_path: Path) -> None:
+    clear_update_cache()
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "config.yaml").write_text("version: 2\n", encoding="utf-8")
+
+    # Non-loopback блокируется 403
+    _, code_g = handle_updates_status({"force": ["1"]}, base_dir=app_dir, client_ip="192.168.0.10")
+    assert code_g == HTTPStatus.FORBIDDEN
+    _, code_d = handle_updates_dismiss({"version": "4.4.0"}, base_dir=app_dir, client_ip="10.0.0.2")
+    assert code_d == HTTPStatus.FORBIDDEN
+    _, code_a = handle_updates_apply({}, base_dir=app_dir, client_ip="172.16.0.1")
+    assert code_a == HTTPStatus.FORBIDDEN
+
+    # handle_updates_status с разными форматами query_params
+    calls = 0
+
+    def fake_fetch(_url: str, _headers: dict[str, str], _timeout: float) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return _make_release_payload(tag="v4.4.0", body="- Новый интерфейс")
+
+    st_a, status_a = handle_updates_status(
+        {"force": ["1"]},
+        base_dir=app_dir,
+        current_version="4.3.0",
+        fetch_fn=fake_fetch,
+    )
+    assert status_a == HTTPStatus.OK
+    assert calls == 1
+    expected_keys = {
+        "ok",
+        "current_version",
+        "latest_version",
+        "update_available",
+        "dismissed",
+        "release_url",
+        "release_notes",
+        "asset_name",
+        "asset_size",
+        "can_auto_apply",
+        "reason",
+        "block_reason",
+        "checked_at",
+    }
+    assert expected_keys.issubset(st_a.keys())
+    assert st_a["update_available"] is True
+
+    # force="0" использует кэш
+    st_b, status_b = handle_updates_status(
+        {"force": "0"},
+        base_dir=app_dir,
+        current_version="4.3.0",
+        fetch_fn=fake_fetch,
+    )
+    assert status_b == HTTPStatus.OK
+    assert calls == 1
+    assert st_b["latest_version"] == "4.4.0"
+
+    # Строковый query string "force=1" обходит кэш
+    _, status_c = handle_updates_status(
+        "force=1",
+        base_dir=app_dir,
+        current_version="4.3.0",
+        fetch_fn=fake_fetch,
+    )
+    assert status_c == HTTPStatus.OK
+    assert calls == 2
+
+    # handle_updates_dismiss: успех и невалидная версия
+    d_ok, d_code = handle_updates_dismiss({"version": "v4.4.0"}, base_dir=app_dir)
+    assert d_code == HTTPStatus.OK
+    assert d_ok == {"ok": True, "dismissed_version": "4.4.0"}
+
+    d_bad, d_bad_code = handle_updates_dismiss({"version": "not-semver"}, base_dir=app_dir)
+    assert d_bad_code == HTTPStatus.BAD_REQUEST
+    assert d_bad["ok"] is False
+
+    # handle_updates_apply: успех с shutdown_cb и backup_dir
+    zip_path = tmp_path / "Otklik-v4.4.0.zip"
+    raw = _build_valid_release_zip(zip_path, version="4.4.0")
+    good_sha = hashlib.sha256(raw).hexdigest()
+    sums_txt = f"{good_sha}  Otklik-v4.4.0.zip\n"
+    shutdown_called = False
+    logs: list[str] = []
+
+    def _on_shutdown() -> None:
+        nonlocal shutdown_called
+        shutdown_called = True
+
+    def _fake_dl(_url: str, dest: Path, _headers: dict[str, str], _timeout: float) -> None:
+        dest.write_bytes(raw)
+
+    a_ok, a_code = handle_updates_apply(
+        {},
+        shutdown_cb=_on_shutdown,
+        base_dir=app_dir,
+        append_log=logs.append,
+        current_version="4.3.0",
+        release_meta=_make_release_payload(tag="v4.4.0"),
+        download_file_fn=_fake_dl,
+        download_text_fn=lambda _u, _h, _t: sums_txt,
+        spawn_helper=False,
+    )
+    assert a_code == HTTPStatus.OK
+    assert a_ok["ok"] is True
+    assert a_ok["status"] == "applying"
+    assert Path(a_ok["backup_dir"]).is_dir()
+    assert shutdown_called is True
+    assert any("4.4.0" in ln for ln in logs)
+
+    # handle_updates_apply в Git-репозитории возвращает 400 git_repo
+    git_dir = tmp_path / "git_app"
+    (git_dir / ".git").mkdir(parents=True)
+    a_git, a_git_code = handle_updates_apply(
+        {},
+        base_dir=git_dir,
+        current_version="4.3.0",
+        release_meta=_make_release_payload(tag="v4.4.0"),
+        spawn_helper=False,
+    )
+    assert a_git_code == HTTPStatus.BAD_REQUEST
+    assert a_git["ok"] is False
+    assert a_git["reason"] == "git_repo"
+    assert a_git["block_reason"] == "git_repo"
+    assert "git pull" in a_git["error"]
+
+    # Диспетчеры handle_v43_updates_get / handle_v43_updates_post
+    assert handle_v43_updates_get("/api/v4/other", base_dir=git_dir) is None
+    assert handle_v43_updates_post("/api/v4/other", {}, base_dir=git_dir) is None
+    with patch(
+        "job_radar.updater._default_fetch_json",
+        return_value=_make_release_payload(tag="v4.4.0"),
+    ):
+        g_disp = handle_v43_updates_get("/api/v4/updates/status?force=1", base_dir=git_dir)
+        assert g_disp is not None and g_disp[1] == HTTPStatus.OK
+        assert g_disp[0]["reason"] == "git_repo"
+
+    p_dismiss = handle_v43_updates_post("/api/v4/updates/dismiss", {"version": "4.4.0"}, base_dir=git_dir)
+    assert p_dismiss is not None and p_dismiss[1] == HTTPStatus.OK
+    assert p_dismiss[0]["ok"] is True
+
+    p_apply = handle_v43_updates_post("/api/v4/updates/apply", {}, base_dir=git_dir)
+    assert p_apply is not None and p_apply[1] == HTTPStatus.BAD_REQUEST
+    assert p_apply[0]["reason"] == "git_repo"
+
+
+def test_resume_tailor_deduplicates_skill_synonyms_and_subsets() -> None:
+    resume_text = (
+        "Опыт работы\n"
+        "- Вела переговоры с поставщиками\n\n"
+        "Ключевые навыки\n"
+        "Excel"
+    )
+    pf = extract_profile_facts(
+        {
+            "role": "Менеджер ВЭД",
+            "bio": resume_text,
+            "skill_tiers": {
+                "hands_on_experience": [
+                    "Excel",
+                    "ВЭД и закупки",
+                    "Закупки и ВЭД",
+                    "ВЭД / Закупки",
+                    "закупки",
+                    "ВЭД или закупки",
+                    "Переговоры",
+                ],
+            },
+        }
+    )
+    highlights = [
+        {"skill": "ВЭД и закупки", "frequency": 6, "why": "Тест"},
+        {"skill": "Закупки и ВЭД", "frequency": 5, "why": "Тест"},
+        {"skill": "ВЭД / Закупки", "frequency": 4, "why": "Тест"},
+        {"skill": "ВЭД или закупки", "frequency": 3, "why": "Тест"},
+        {"skill": "закупки", "frequency": 2, "why": "Тест"},
+        {"skill": "Переговоры", "frequency": 1, "why": "Тест"},
+    ]
+    guard_ctx = build_honesty_guard_context(pf)
+    edits = _build_deterministic_audit_edits(
+        resume_text,
+        pf,
+        highlights,
+        f"{resume_text}\nВЭД и закупки\nЗакупки и ВЭД\nВЭД / Закупки\nВЭД или закупки\nзакупки\nПереговоры",
+        guard_ctx,
+    )
+    kw_edits = [e for e in edits if e["category"] == "keywords"]
+    assert kw_edits, "Ожидалась правка ключевых навыков"
+    after_low = kw_edits[0]["after"].lower()
+    assert after_low.count("вэд и закупки") == 1
+    assert "закупки и вэд" not in after_low
+    assert "вэд / закупки" not in after_low
+    assert "вэд или закупки" not in after_low
+    assert after_low.strip() == "excel, вэд и закупки"
+
+
+def test_parse_sha256sums_exact_release_v430_format() -> None:
+    sha_main = "a" * 64
+    sha_clipper = "b" * 64
+    content = (
+        f"{sha_main}  Otklik-v4.3.0.zip\n"
+        f"{sha_clipper}  Otklik-Clipper-v4.3.0.zip\n"
+    )
+    assert parse_sha256sums(content, "Otklik-v4.3.0.zip") == sha_main
+    assert parse_sha256sums(content, "Otklik-Clipper-v4.3.0.zip") == sha_clipper
+    assert parse_sha256sums(content, "Otklik-v4.4.0.zip") is None

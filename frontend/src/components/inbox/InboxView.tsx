@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Ban,
@@ -15,6 +16,8 @@ import {
   Globe,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   RefreshCw,
   Send,
@@ -22,6 +25,8 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { StudioResizeHandle } from "../layout/StudioResizeHandle";
+import { useResizableStudio } from "../../hooks/useResizableStudio";
 import type {
   DuplicateSibling,
   LearningRule,
@@ -145,6 +150,16 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const moreRef = useRef<HTMLDivElement>(null);
   const dupRef = useRef<HTMLDivElement>(null);
   const centerScrollRef = useRef<HTMLElement>(null);
+  const {
+    containerRef: workspaceRef,
+    studioWidth,
+    isDragging: isResizingStudio,
+    isExpanded: isStudioExpanded,
+    setExpanded: setStudioExpanded,
+    toggleExpanded: toggleStudioExpanded,
+    handleMouseDown: handleResizeMouseDown,
+    handleDoubleClick: handleResizeDoubleClick,
+  } = useResizableStudio("otklik_inbox_studio_width", 468, 380, 0.62);
 
   useEffect(() => {
     if (saveTimerRef.current) {
@@ -711,11 +726,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   return (
     <div
+      ref={workspaceRef}
       data-testid="inbox-workspace"
       className="flex-1 min-w-0 h-full flex overflow-hidden"
       style={{ backgroundColor: "var(--bg-canvas)" }}
     >
       {/* Центральный лист вакансии: занимает всю ширину minmax(0, 1fr) с явно видимым 8px скроллбаром */}
+      {!isStudioExpanded && (
       <main
         ref={centerScrollRef}
         data-testid="inbox-center-scroll"
@@ -1454,62 +1471,129 @@ export const InboxView: React.FC<InboxViewProps> = ({
           </div>
         </div>
       </main>
+      )}
+
+      {!isStudioExpanded && (
+        <StudioResizeHandle
+          isDragging={isResizingStudio}
+          onMouseDown={handleResizeMouseDown}
+          onDoubleClick={handleResizeDoubleClick}
+          testId="inbox-studio-resize-handle"
+        />
+      )}
 
       {/* Правая плавающая карточка-студия: вся работа ИИ (Письмо отклика | Пожелания для ИИ) */}
       <aside
         data-testid="letter-studio"
-        className="w-[468px] xl:w-[492px] shrink-0 my-5 mr-5 ml-2 rounded-2xl border p-5 flex flex-col gap-3.5 min-h-0"
+        className={`${
+          isStudioExpanded
+            ? "flex-1 min-w-0 my-4 mx-5"
+            : "shrink-0 my-5 mr-5 ml-1"
+        } rounded-2xl border p-5 flex flex-col gap-3.5 min-h-0`}
         style={{
+          ...(isStudioExpanded ? {} : { width: `${studioWidth}px` }),
           backgroundColor: "var(--bg-studio)",
           borderColor: "var(--border-studio)",
           boxShadow: "var(--shadow-studio)",
         }}
       >
+        {isStudioExpanded && (
+          <div
+            className="flex items-center justify-between gap-3 pb-2.5 border-b shrink-0"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <button
+                type="button"
+                data-testid="btn-back-to-inbox-vacancy"
+                onClick={() => setStudioExpanded(false)}
+                className="btn-outline h-8.5 px-3 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0"
+              >
+                <ArrowLeft size={14} strokeWidth={2} />
+                <span>К вакансии</span>
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-bold truncate" style={{ color: "var(--text-primary)" }}>
+                  {activeVacancy.title}
+                </div>
+                <div className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>
+                  {activeVacancy.company || "Компания не указана"}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="btn-toggle-inbox-studio-expand"
+              onClick={toggleStudioExpanded}
+              title="Свернуть панель"
+              aria-label="Свернуть панель"
+              className="btn-outline h-8.5 w-8.5 rounded-xl inline-flex items-center justify-center shrink-0"
+            >
+              <Minimize2 size={14.5} strokeWidth={2} />
+            </button>
+          </div>
+        )}
+
         {/* Сегментированный переключатель в едином стиле с «Моими откликами» */}
-        <div
-          className="grid grid-cols-2 gap-1 p-1 rounded-xl border shrink-0"
-          style={{
-            backgroundColor: "var(--bg-subtle)",
-            borderColor: "var(--border-hairline)",
-          }}
-        >
-          <button
-            type="button"
-            data-studio-tab="letter"
-            onClick={() => setStudioTab("letter")}
-            className="h-8.5 rounded-lg text-[13.5px] font-medium transition-all"
-            style={
-              studioTab === "letter"
-                ? {
-                    backgroundColor: "var(--bg-surface)",
-                    color: "var(--accent-soft-text)",
-                    boxShadow: "var(--shadow-card)",
-                    fontWeight: 600,
-                  }
-                : { color: "var(--text-secondary)" }
-            }
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-1 rounded-xl border"
+            style={{
+              backgroundColor: "var(--bg-subtle)",
+              borderColor: "var(--border-hairline)",
+            }}
           >
-            Письмо отклика
-          </button>
-          <button
-            type="button"
-            data-studio-tab="train"
-            onClick={() => setStudioTab("train")}
-            className="h-8.5 rounded-lg text-[13.5px] font-medium transition-all inline-flex items-center justify-center gap-1.5"
-            style={
-              studioTab === "train"
-                ? {
-                    backgroundColor: "var(--bg-surface)",
-                    color: "var(--accent-soft-text)",
-                    boxShadow: "var(--shadow-card)",
-                    fontWeight: 600,
-                  }
-                : { color: "var(--text-secondary)" }
-            }
-          >
-            <Brain size={13.5} strokeWidth={1.9} />
-            <span>Пожелания для ИИ</span>
-          </button>
+            <button
+              type="button"
+              data-studio-tab="letter"
+              onClick={() => setStudioTab("letter")}
+              className="h-8.5 rounded-lg text-[13.5px] font-medium transition-all"
+              style={
+                studioTab === "letter"
+                  ? {
+                      backgroundColor: "var(--bg-surface)",
+                      color: "var(--accent-soft-text)",
+                      boxShadow: "var(--shadow-card)",
+                      fontWeight: 600,
+                    }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              Письмо отклика
+            </button>
+            <button
+              type="button"
+              data-studio-tab="train"
+              onClick={() => setStudioTab("train")}
+              className="h-8.5 rounded-lg text-[13.5px] font-medium transition-all inline-flex items-center justify-center gap-1.5"
+              style={
+                studioTab === "train"
+                  ? {
+                      backgroundColor: "var(--bg-surface)",
+                      color: "var(--accent-soft-text)",
+                      boxShadow: "var(--shadow-card)",
+                      fontWeight: 600,
+                    }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              <Brain size={13.5} strokeWidth={1.9} />
+              <span>Пожелания для ИИ</span>
+            </button>
+          </div>
+          {!isStudioExpanded && (
+            <button
+              type="button"
+              data-testid="btn-toggle-inbox-studio-expand"
+              onClick={toggleStudioExpanded}
+              title="Развернуть панель"
+              aria-label="Развернуть панель"
+              className="btn-outline h-10 w-10 rounded-xl inline-flex items-center justify-center shrink-0"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <Maximize2 size={14.5} strokeWidth={2} />
+            </button>
+          )}
         </div>
 
         {/* Режим 1: Письмо отклика */}

@@ -21,6 +21,7 @@ google_credentials.json
 /.state/
 /MORNING_REPORT_V4.md
 /MORNING_REPORT_V*.md
+/MORNING_REPORT_*.md
 *.zip
 /STATE.md
 /PROJECT_SPEC.md

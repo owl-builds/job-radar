@@ -307,12 +307,12 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
     .join(", ");
 
   return (
-    <div className="space-y-4" data-testid="settings-tab-autopilot">
+    <div className="space-y-3" data-testid="settings-tab-autopilot">
       {/* Верхний ряд из 2 компактных карточек */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Карточка 1: Автоматический поиск в фоне */}
         <section
-          className="rounded-2xl border p-4.5 flex flex-col justify-between gap-3"
+          className="rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-hairline)",
@@ -397,7 +397,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
 
         {/* Карточка 2: Мгновенные кнопки в Telegram-боте */}
         <section
-          className="rounded-2xl border p-4.5 flex flex-col justify-between gap-3"
+          className="rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-hairline)",
@@ -562,7 +562,7 @@ export const AutopilotTab: React.FC<AutopilotTabProps> = ({
               <div
                 key={row.source}
                 data-source-row={row.source}
-                className="px-5 py-2.5 grid grid-cols-[minmax(0,1.1fr)_48px_142px_minmax(0,1.55fr)] items-center gap-3"
+                className="px-5 py-2 grid grid-cols-[minmax(0,1.1fr)_48px_142px_minmax(0,1.55fr)] items-center gap-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span

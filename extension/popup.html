@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Отклик Клиппер</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M4 13H7.5L10.5 17L18 7H20.5" stroke="#F3F4F6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">Отклик Клиппер</span>
+          <span class="status-line">
+            <span id="status-dot" class="status-dot is-checking"></span>
+            <span id="status-text">Проверка подключения...</span>
+          </span>
+        </div>
+      </div>
+      <button id="toggle-settings-btn" class="ghost-btn" type="button" title="Настройка локального адреса">
+        Адрес
+      </button>
+    </header>
+
+    <section id="settings-panel" class="card settings-panel hidden">
+      <label class="field-label" for="server-url-input">Локальный адрес Отклика</label>
+      <div class="input-row">
+        <input
+          id="server-url-input"
+          class="text-input"
+          type="text"
+          value="http://127.0.0.1:18765"
+          placeholder="http://127.0.0.1:18765"
+          spellcheck="false"
+        >
+        <button id="save-url-btn" class="secondary-btn" type="button">Сохранить</button>
+      </div>
+      <div id="settings-hint" class="muted-note">
+        Разрешены только адреса http://127.0.0.1 и http://localhost. Если Отклик открылся на другом порту, скопируйте его из адресной строки.
+      </div>
+    </section>
+
+    <section id="offline-banner" class="card offline-banner hidden">
+      <p class="offline-text">Запустите Отклик на ПК и нажмите повторить.</p>
+      <div class="offline-actions">
+        <button id="retry-btn" class="secondary-btn" type="button">Повторить</button>
+        <button id="open-settings-inline-btn" class="ghost-btn" type="button">Изменить порт</button>
+      </div>
+    </section>
+
+    <div id="profile-strip" class="profile-strip hidden">
+      <span class="profile-label">Активный профиль:</span>
+      <span id="profile-name" class="profile-value">default</span>
+    </div>
+
+    <main class="main">
+      <button id="analyze-btn" class="primary-btn" type="button">
+        Оценить эту вакансию
+      </button>
+
+      <div id="loading-box" class="card loading-box hidden" role="status">
+        <div class="spinner" aria-hidden="true"></div>
+        <span id="loading-text">Читаем страницу и оцениваем совпадение...</span>
+      </div>
+
+      <div id="error-box" class="card error-box hidden" role="alert">
+        <p id="error-text" class="error-text"></p>
+      </div>
+
+      <section id="result-box" class="result-stack hidden">
+        <div class="card result-header-card">
+          <div class="result-top">
+            <div class="result-meta">
+              <h1 id="res-title" class="res-title"></h1>
+              <p id="res-company" class="res-company"></p>
+            </div>
+            <div id="res-score-badge" class="score-badge">0%</div>
+          </div>
+          <div class="result-tags">
+            <span id="res-verdict" class="tag"></span>
+            <span id="res-existing-tag" class="tag tag-muted hidden">Уже в Отклике</span>
+          </div>
+          <p id="res-summary" class="res-summary"></p>
+        </div>
+
+        <div class="card detail-card">
+          <h2 class="section-title">Почему подходит</h2>
+          <ul id="res-pros" class="detail-list pros-list"></ul>
+        </div>
+
+        <div class="card detail-card">
+          <h2 class="section-title">Риски / на что обратить внимание</h2>
+          <ul id="res-cons" class="detail-list cons-list"></ul>
+        </div>
+
+        <div class="card detail-card">
+          <div class="letter-header">
+            <h2 class="section-title">Черновик письма</h2>
+            <span id="copy-feedback" class="copy-feedback hidden">Скопировано</span>
+          </div>
+          <textarea
+            id="res-letter"
+            class="letter-textarea"
+            rows="7"
+            readonly
+            placeholder="Черновик сопроводительного письма появится здесь."
+          ></textarea>
+          <div class="action-row">
+            <button id="copy-letter-btn" class="primary-btn btn-flex" type="button">
+              Скопировать письмо
+            </button>
+            <button id="open-otklik-btn" class="secondary-btn btn-flex" type="button">
+              Открыть в Отклике
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -2848,7 +2848,7 @@ def _split_wall_of_text_to_bullets(paragraph: str) -> str:
 
 
 _SKILL_DEDUP_STOPWORDS: frozenset[str] = frozenset(
-    {"и", "в", "во", "на", "по", "с", "со", "к", "для", "из", "от", "and", "or", "of", "in", "with"}
+    {"и", "или", "в", "во", "на", "по", "с", "со", "к", "для", "из", "от", "and", "or", "of", "in", "with"}
 )
 
 
@@ -2966,7 +2966,7 @@ def _build_deterministic_audit_edits(
         if sk_tokens and (
             sk_tokens <= anchor_tokens
             or any(sk_tokens <= seg_t or sk_tokens == seg_t for seg_t in existing_segment_token_sets)
-            or any(sk_tokens == seen_t for seen_t in seen_missing_token_sets)
+            or any(sk_tokens <= seen_t or seen_t <= sk_tokens for seen_t in seen_missing_token_sets)
         ):
             continue
         missing_from_skills_line.append(sk)
